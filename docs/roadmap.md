@@ -4,7 +4,7 @@
 
 1. **AI agent integration.** Use the [Heddly skill](../integrations/agents/heddly/SKILL.md) and [agent workflow](agent-workflow.md) to narrow mixed results, explain matches and hand off a proposal without exposing targets or writing tags. Verify ambiguous results, partial pages, cancellation and unavailable review.
 2. **Cross-platform sync and duplicates.** The pilot uses tailnet-sync 0.1.5. Three replicas now [combine exact portable references](sync.md#same-item-tagged-on-different-devices) while preserving local IDs. Keep file conflicts visible and test interruptions on real networks. A wrong open blocks rollout.
-3. **Native desktop testing.** Run the [on-demand desktop tests](desktop-testing.md) for shortcut handling, Explorer and Finder handoffs, picker edits and Linux rollback. Follow the [remaining desktop test plan](desktop-testing.md#plan-for-the-remaining-desktop-checks), starting with the Mac panel timeout and sandbox warning, then isolated live checks for shortcuts, menus, focus and rollback. Verify the Omarchy and Dashtext handoff, including a draft arriving after its tags.
+3. **Native desktop testing.** Run the [on-demand desktop tests](desktop-testing.md) for shortcut handling, Explorer and Finder handoffs, picker edits and Linux rollback. The Mac regression test now covers ten reopen cycles. Next, [isolate live desktop checks](desktop-testing.md#2-make-live-runs-safe-and-repeatable) for shortcuts, menus, focus and rollback. Verify the Omarchy and Dashtext handoff, including a draft arriving after its tags.
 
 Use the [project boundaries](product.md#who-owns-what) to route issues and the [acceptance scenarios](scenarios.md) to reproduce them with disposable data.
 

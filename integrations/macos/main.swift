@@ -452,7 +452,8 @@ struct Heddly {
             if let folder = Worker.environment["PANEL_TEST_DIR"] {
                 try Data(error.localizedDescription.utf8).write(to: URL(fileURLWithPath: folder + "/failure"))
             }
-            throw error
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            exit(1)
         }
         return
         #else
@@ -506,6 +507,35 @@ extension Picker {
                 precondition(field.stringValue == "partial" && staged == ["second"])
                 field.stringValue = ""
                 key(kVK_Return, .command)
+            }
+        } else if CommandLine.arguments.contains("--test-reopen") {
+            for cycle in 1...10 {
+                let url = URL(fileURLWithPath: folder + "/reopen-\(cycle).txt")
+                for save in [false, true] {
+                    // AppKit needs a real order-in between closes to send windowWillClose again.
+                    // Never activate the app or accept mouse input on the test desktop.
+                    panel.alphaValue = 0
+                    panel.ignoresMouseEvents = true
+                    panel.orderBack(nil)
+                    show()
+                    action(["op":"begin", "kind":"file", "target":url.path])
+                    guard let session = worker else { throw PilotError("Missing picker worker") }
+                    try waitFor { editing && rows.count >= 2 }
+                    guard tags.isEmpty, staged.isEmpty, field.stringValue.isEmpty else {
+                        throw PilotError("Reopened with stale edits")
+                    }
+                    let name = save ? "second" : "first"
+                    guard let index = rows.firstIndex(where: { $0["tag"] as? String == name }) else {
+                        throw PilotError("Missing seed tag")
+                    }
+                    select(index)
+                    key(kVK_Return)
+                    precondition(tags == [name])
+                    if save { key(kVK_Return, .command) } else { key(kVK_Escape) }
+                    try waitFor { worker == nil }
+                    try waitFor { !session.isRunning }
+                    print("Cycle \(cycle) \(save ? "save" : "cancel"): query ready, panel closed, worker exited")
+                }
             }
         } else {
             let board = NSPasteboard.withUniqueName()

@@ -58,5 +58,15 @@ echo '{"context":{"text":"Synthetic document without a model"}}' |
     "$cli" summon app demo:offline --review
 wait_for_panel
 test "$("$cli" find | wc -l)" -eq 3
+for i in {1..10}; do touch "$PANEL_TEST_DIR/reopen-$i.txt"; done
+"$gui" --test-reopen
+test -f "$PANEL_TEST_DIR/passed"
+"$cli" find | python3 -c 'import json,os,sys
+rows=[json.loads(line) for line in sys.stdin]
+assert len(rows)==13
+files={r["target"]:r for r in rows if r["kind"]=="file"}
+for i in range(1,11):
+    row=files[os.path.join(os.environ["PANEL_TEST_DIR"],f"reopen-{i}.txt")]
+    assert row["status"]=="present" and row["tags"]==["second"]'
 HEDDLY_DB="$PANEL_TEST_DIR/smoke.db" target/release/Heddly.app/Contents/MacOS/Heddly --smoke-test
 echo "Mac picker passed"

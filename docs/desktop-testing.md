@@ -23,13 +23,13 @@ The tests use disposable libraries and leave the installed app, real clipboard a
 
 Keep the default commands offscreen and outside CI. Add an explicit live mode to the same runners only after the isolation checks below pass. Proposed commands are `./test-desktop --live` and `.\test-desktop.ps1 -Live`. Neither option exists yet.
 
-### 1. Reproduce the Mac warning and panel timeout
+### 1. Mac panel lifecycle and pasteboard diagnostics
 
-Start here because the passing tests now use separate processes for cancel and save. They leave one important case untested.
+The second close timed out even with an empty picker. The offscreen test skipped the step that puts the panel into AppKit’s window list when reopening it. The first close reached `windowWillClose`, but the second did not. In the direct file case the save had already reached the database when the test timed out. The installed picker already brings the panel forward on each invocation.
 
-- Run the same signed test bundle with no file, a direct file request and a Finder service request using the private pasteboard. Capture the failing stage, warning count and exit status. Check that the worker can read the intended file and that only a confirmed save changes its tags.
-- In one running app, open a file, stage a change, cancel, reopen the same file and save. Record when the panel closes, the worker exits and the next query completes. Compare the offscreen run with an actual window in a disposable login. Keep the separate tests for diagnosis.
-- Require ten consecutive successful reopen cycles with no stale tags or stranded workers. Fix any product failure and add a regression test. If only the test harness emits the warning, document the reproducer and impact. Keep unexplained warnings visible and never relax permissions to silence them.
+The regression test puts a fully transparent panel behind other windows with mouse input disabled. It reuses one picker for ten files. For each file, stage `first`, cancel, reopen the same file, check that the edit is empty, then save `second`. Each close must release the session and stop the worker. The CLI checks that all ten files have only `second`. The separate Finder service cases still test cancellation and saving independently.
+
+On the test Mac, each Finder service case printed `sandbox_extension_consume failed: 1 (Operation not permitted)`. A standalone AppKit program reproduced it without Heddly. Write a temporary file URL as an `NSURL` to `NSPasteboard.withUniqueName()`, then call `readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])`. The warning appeared during the read and the returned URL matched. Empty and direct file requests produced no warning. Leave it visible. A missing URL, wrong file or failed edit still fails the test. The private pasteboard result does not establish how a live Finder menu behaves.
 
 ### 2. Make live runs safe and repeatable
 

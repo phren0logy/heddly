@@ -52,6 +52,10 @@ final class Worker {
         try child.run()
     }
 
+    #if PANEL_TEST
+    var isRunning: Bool { child.isRunning }
+    #endif
+
     func close() {
         try? input.fileHandleForWriting.close()
         if child.isRunning { child.terminate() }

@@ -69,6 +69,6 @@ HEDDLY_DB="$trial/library.db" target/release/Heddly.app/Contents/MacOS/Heddly --
 
 The smoke test requires a new absolute database path. It checks the bundled helper, tag creation, fuzzy search, cancellation and saving without opening a window or starting sync. For manual testing, use the steps above with `app="$PWD/target/release/Heddly.app"`.
 
-Run `bash integrations/macos/check.sh` in a logged-in Mac session to exercise native controls offscreen. It builds a separate test bundle, uses a private pasteboard and checks focus, keyboard selection, cancellation and review through the bundled CLI. It does not verify the Finder menu listing, global shortcut conflicts or switching between Spaces.
+Run `./test-desktop` from the repository root in a logged-in Mac session to exercise native controls offscreen. It builds a separate test bundle, uses a private pasteboard and checks focus, keyboard selection, cancellation and review through the bundled CLI. It also runs [ten cancel and reopen cycles](../../docs/desktop-testing.md#1-mac-panel-lifecycle-and-pasteboard-diagnostics) in one picker and checks worker shutdown and saved tags. It does not verify the Finder menu listing, global shortcut conflicts or switching between Spaces.
 
 The Mac panel covers search, single-item tagging and review. Basket and Project Preview remain Linux features. Use the bundled CLI for file repair.
