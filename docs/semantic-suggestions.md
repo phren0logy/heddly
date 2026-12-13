@@ -1,0 +1,75 @@
+# Semantic suggestions
+
+The optional model recommends existing tags by meaning. Fuzzy lookup and prefix completion stay independent of the model.
+
+## Install and test
+
+Build the release binary and update the overlay and worker together. The Linux CPU installer needs Python 3.11 or newer, uv and curl. It downloads a private Python 3.12 environment and a pinned model under `$XDG_DATA_HOME/heddly/semantic` (normally `~/.local/share/heddly/semantic`). The model includes custom Python code. The installer verifies the model files against [pinned hashes](../integrations/semantic/models.json). Review them before changing revisions.
+
+```sh
+python3 integrations/semantic/install.py lightweight
+heddly semantic lightweight
+heddly semantic
+python3 integrations/semantic/check.py
+```
+
+Press Super+Y, enter a phrase and press Ctrl+J. Enter filters by the selected tag. Esc returns to the original query. Applications can submit [explicit document excerpts](app-integration.md#semantic-recommendations). Heddly never opens a document or reads a draft for inference.
+
+Run `heddly semantic off` to disable future requests. The profile applies to every library for this user. The model and cache remain installed. To remove them, close active requests and move the dedicated `semantic` directory out of the data directory. Leave `library.db` and its sidecars untouched.
+
+## Latency and memory
+
+**Super+Y → Ctrl+K → Settings** selects a provider across all libraries. The shared picker opens before recommendations finish. Keep typing, save without waiting, or press Esc. The picker leaves unfinished text alone and never stages a result automatically.
+
+Select **0.6B memory use** in suggestion settings. The checkmark shows your current choice. The preference applies to the lightweight model across this user's libraries. Server memory is managed by the server.
+
+| Mode | When it loads | When it unloads |
+| --- | --- | --- |
+| On demand | Every request | As soon as the request ends |
+| Balanced (default) | First request or manual warmup | After 60 idle seconds by default. Enter 1–3600 seconds. Each request resets the timer. |
+| Always ready | On selection and when the Omarchy picker loads at login | When you switch mode, change provider, disable suggestions or end the session |
+
+The 0.6B installation uses about 3.3 GiB on disk. Keeping it loaded uses about 1.5 GiB of memory on the XPS. The first request imports the inference libraries and loads the model. On a five-tag synthetic library, one XPS run measured 3.20 seconds cold and a median of 56 ms over ten warm requests. Machine load, input length and vocabulary affect this. The encoder has a 90-second deadline. Large vocabularies may need several requests to finish indexing, as completed batches are cached.
+
+Reuse requires a private Linux `XDG_RUNTIME_DIR`. The model worker accepts requests on a private Unix socket. To load the selected model before a tagging session, use `heddly semantic warmup`. This reads no library or document. The Omarchy overlay calls `heddly semantic login` automatically. On another desktop you can run that command at login. It exits without loading a model unless both lightweight and Always ready are selected. No additional startup service is installed.
+
+To select a mode from the CLI, run one of the following.
+
+```sh
+echo '{"op":"memory","memory":{"mode":"on_demand"}}' | heddly settings
+echo '{"op":"memory","memory":{"mode":"balanced","seconds":120}}' | heddly settings
+echo '{"op":"memory","memory":{"mode":"always_ready"}}' | heddly settings
+```
+
+Run `python3 integrations/semantic/check-memory.py target/release/heddly --idle` to test all modes with disposable settings and the installed model. Run `python3 integrations/semantic/check.py target/release/heddly --idle` to measure latency and check the default timeout.
+
+## Use your own server
+
+Choose **Embedding server** in suggestion settings. Enter the full OpenAI-compatible embeddings URL and the exact model ID. Use HTTPS with a trusted certificate. Plain HTTP is limited to `127.0.0.1` and `[::1]`. Use a canonical URL ending in `/embeddings` without a query, fragment or credentials. Python 3 and the system trust store are required. There is no discovery, redirect following, proxy setting or automatic switch to another provider.
+
+1. For servers that distinguish roles, enable **Send query and document roles**. This adds `input_type` with `query` or `document`. Leave it off for symmetric models.
+2. For bearer authentication, save a token interactively with `secret-tool store --label=Heddly heddly-endpoint https://example.org/v1/embeddings`, substituting the exact endpoint. Enable keyring access in the picker. No token goes into the profile, app requests or command arguments.
+3. **Test with synthetic text only** sends a sample phrase and label. The test leaves your provider unchanged. Selecting a sharing option repeats the probe before saving.
+4. **Allow tag paths and searches only** sends the full eligible vocabulary and search phrase on semantic searches. Excerpt requests return unavailable without contacting the server. **Also allow titles and document excerpts** sends those inputs on explicit app requests, including reviews launched by apps. The server may store them. This setting affects every library for the current user. App-specific switches remain independent.
+5. Select a local model or turn suggestions off to replace the server configuration. This leaves the keyring entry alone. Requests already sent cannot be recalled.
+
+The server path normalizes and compares vectors in memory and recomputes tag vectors in batches of 32. It never mixes provider results with Perplexity's SQLite cache. Scores use experimental cutoffs of 0.28 and 0.05 below the top match. Large vocabularies can hit the 20-second deadline. Run `python3 integrations/semantic/check-server.py target/release/heddly` for the isolated loopback checks.
+
+The picker uses `heddly settings` with one JSON object on stdin. For example, inspect settings or probe without enabling sharing.
+
+```sh
+echo '{"op":"show"}' | heddly settings
+echo '{"op":"test","server":{"endpoint":"http://127.0.0.1:8080/v1/embeddings","model":"example","documents":false}}' | heddly settings
+```
+
+## Built-in CPU model
+
+Suggestions default to off. Heddly runs [Perplexity 0.6B](https://huggingface.co/perplexity-ai/pplx-embed-v2-context-0.6b) on the CPU. It normalizes the full 1,024-dimensional vector and compares vectors by dot product. For GPU acceleration, a larger model or a different model family, use [your own embedding server](#use-your-own-server).
+
+A previous local `large` selection is treated as off. Existing files stay in place. Choose the CPU model or explicitly configure a server to resume suggestions.
+
+Each library gets a separate SQLite cache. Keys hash the family, width, format version, encoder role and exact tag path. The cache holds normalized tag vectors and the producing revision. The encoder reuses only entries from the selected 0.6B revision. Renamed or retired paths no longer participate in ranking. Old cached vectors may remain on disk. Treat them as private data. To clear the cache while idle, remove only the hash-named `.sqlite` files inside the semantic directory.
+
+Search encodes typed text as a query and full tag paths as documents. Excerpt suggestions reverse the roles. The encoder breaks long excerpts into non-overlapping passages of 256 tokens and uses the best score. Paths over 512 UTF-8 bytes are excluded from semantic lookup. The pilot keeps search scores of at least 0.28 and within 0.05 of the best score. For excerpts it uses 0.255 and 0.025 respectively. The eight-prompt development set in `integrations/semantic/evaluate.py` improved from one to four top hits in five relevant examples. Gardening still missed. All three unrelated prompts returned no matches. These examples informed the cutoffs and do not measure independent accuracy. These thresholds are experimental. Scores are not probabilities.
+
+The built-in model runs offline. Requests travel through pipes or same-user Unix sockets. The worker does not log document text, persist document vectors or change assignments. These are application-level protections. The Python worker runs with the same OS privileges as Heddly.

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Heddly
+Comment=Tag a file or link, find related items or choose a save location
+Type=Application
+Icon=heddly
+TryExec=heddly-desktop
+Exec=heddly-desktop
+Categories=Utility;
+Keywords=Tags;Search;Files;Drafts;
+Terminal=false
+StartupNotify=false

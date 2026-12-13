@@ -1,0 +1,11 @@
+{
+  "name": "Edit tags in picker",
+  "group": "Heddly",
+  "steps": [
+    {
+      "type": "script",
+      "script": "heddly-action",
+      "text": "{\"op\": \"pick\", \"id\": \"[[uuid]]\"}"
+    }
+  ]
+}

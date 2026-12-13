@@ -1,0 +1,9 @@
+/target/
+
+# Local pilot libraries and SQLite sidecars
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*

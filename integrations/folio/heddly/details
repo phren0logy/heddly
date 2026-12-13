@@ -1,0 +1,17 @@
+#!/usr/bin/python3 -I
+"""Folio details column for one explicitly selected local file."""
+import json
+import subprocess
+import sys
+
+request = {"version": 2, "op": "get", "kind": "file", "target": sys.argv[1]}
+rows = []
+try:
+    result = subprocess.run(["heddly", "api"], input=json.dumps(request), text=True,
+                            capture_output=True, timeout=1.5, check=True)
+    tags = json.loads(result.stdout)["tags"]
+    if tags:
+        rows.append(["Heddly", ", ".join(tags)])
+except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+    pass
+print(json.dumps(rows))

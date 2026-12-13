@@ -1,0 +1,17 @@
+{
+  "name": "Add tag",
+  "group": "Heddly",
+  "prompts": [
+    {
+      "key": "tag",
+      "label": "Tag to add"
+    }
+  ],
+  "steps": [
+    {
+      "type": "script",
+      "script": "heddly-action",
+      "text": "{\"op\": \"add\", \"id\": \"[[uuid]]\", \"tag\": \"[[prompt:tag|json_escape]]\"}"
+    }
+  ]
+}

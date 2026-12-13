@@ -1,0 +1,36 @@
+#!/usr/bin/python3 -I
+"""Bridge Dashtext's structured action steps to the local Heddly CLI."""
+import json
+import os
+import stat
+import shutil
+import subprocess
+import sys
+from uuid import UUID
+
+# Dashtext also lists executable files as standalone actions. Those receive the
+# entire draft and have stdout sent to /dev/null. Refuse before reading stdin.
+if not stat.S_ISFIFO(os.fstat(1).st_mode):
+    sys.exit("Choose a Heddly action from the group.")
+
+action = json.load(sys.stdin)
+draft = str(UUID(action["id"]))
+op = action["op"]
+db = os.environ.get("HEDDLY_DB")
+override = ["--db", db] if db else []
+
+if op == "pick":
+    overlay = shutil.which("heddly-overlay")
+    if overlay and subprocess.run([overlay, "draft", draft], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        sys.exit(0)
+    os.execlp("omarchy", "omarchy", "launch", "tui", "--app-id=TUI.float",
+              "--title=Heddly", "heddly", *override, "dashtext", draft)
+
+if op not in ("add", "remove") or not isinstance(action["tag"], str):
+    sys.exit("Invalid action")
+
+request = {"version": 2, "op": "edit", "kind": "draft",
+           "target": "default:" + draft, op: [action["tag"]]}
+result = subprocess.run(["heddly", *override, "api"], input=json.dumps(request),
+                        text=True, stdout=subprocess.DEVNULL)
+sys.exit(result.returncode)

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Keep the installed helper as the opt-in marker for desktop integrations.
+exec heddly summon "$@"

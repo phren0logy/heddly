@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Edit Tags in Heddly
+Comment=Add or remove tags without changing the file
+Type=Application
+Icon=heddly
+TryExec=heddly-desktop
+Exec=heddly-desktop %f
+NoDisplay=true
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+MimeType=text/plain;text/markdown;text/csv;application/pdf;application/zip;application/json;application/octet-stream;image/png;image/jpeg;image/webp;image/svg+xml;audio/mpeg;video/mp4;

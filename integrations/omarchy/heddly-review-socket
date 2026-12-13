@@ -1,0 +1,124 @@
+#!/usr/bin/python3 -I
+"""Optional Linux adapter from the picker's private pipes to one local client."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import secrets
+import select
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+
+def unlocked():
+    # The picker also revokes the pipe on Wayland focus loss. Omarchy's
+    # compositor check returns 1 for unlocked, 0 for locked, 2 for unknown.
+    if not os.getenv("HYPRLAND_INSTANCE_SIGNATURE"):
+        return True
+    return subprocess.run(["/usr/share/omarchy/bin/omarchy-hyprland-session-locked"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=1).returncode == 1
+
+def private(path):
+    info = path.lstat()
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+
+def serve(listener):
+    session = secrets.token_hex(16)
+    state = None
+    consumed = False
+    client = None
+    buffers = {0: bytearray()}
+    while True:
+        ready = select.select([0, client or listener], [], [])[0]
+        # Process picker updates (especially EOF) before any device event.
+        for source in ready:
+            if source is listener:
+                peer, _ = listener.accept()
+                _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                if uid != os.getuid():
+                    peer.close()
+                    continue
+                client = peer
+                client.settimeout(0.25)
+                buffers[client] = bytearray()
+                if state:
+                    if not unlocked():
+                        return
+                    client.sendall(snapshot)
+                continue
+            chunk = os.read(0, 65536) if source == 0 else client.recv(1024)
+            if not chunk:
+                return
+            buf = buffers[source]
+            buf.extend(chunk)
+            limit = 262144 if source == 0 else 256
+            while b"\n" in buf:
+                line, _, tail = buf.partition(b"\n")
+                buf[:] = tail
+                if len(line) > limit:
+                    return
+                msg = json.loads(line)
+                if source == 0:
+                    if state and msg["revision"] <= state["revision"]:
+                        continue
+                    state = msg
+                    consumed = False
+                    snapshot = (json.dumps(dict(state, session=session), ensure_ascii=False) + "\n").encode()
+                    if client:
+                        if not unlocked():
+                            return
+                        client.sendall(snapshot)
+                    continue
+                if not state or consumed or not isinstance(msg, dict):
+                    continue
+                if set(msg) != {"version", "revision", "session", "toggle"}:
+                    continue
+                if msg["session"] != session or any(type(msg[k]) is not int for k in ("version", "revision", "toggle")):
+                    continue
+                slot = msg["toggle"]
+                if msg["version"] != 1 or msg["revision"] != state["revision"]:
+                    continue
+                if not 1 <= slot <= len(state["slots"]) or state["slots"][slot - 1]["locked"]:
+                    continue
+                if not unlocked():
+                    return
+                consumed = True
+                del msg["session"]
+                print(json.dumps(msg), flush=True)
+            if len(buf) > limit:
+                return
+
+def main():
+    os.umask(0o077)
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    if not runtime.is_absolute() or not private(runtime):
+        return 1
+    directory = runtime / "heddly"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if not private(directory):
+        return 1
+    guard = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    path = directory / "review.sock"
+    if path.is_socket() and not path.is_symlink():
+        path.unlink()
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        try:
+            path.chmod(0o600)
+            listener.listen(1)
+            serve(listener)
+        finally:
+            path.unlink(missing_ok=True)
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.TimeoutExpired):
+        # Fail closed without logging any part of the review.
+        sys.exit(1)

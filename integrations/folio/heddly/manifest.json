@@ -1,0 +1,15 @@
+{
+  "folio": 1,
+  "requires": ["heddly", "heddly-desktop", "python3"],
+  "actions": [
+    {
+      "id": "edit-tags",
+      "label": "Edit Tags…",
+      "files": true,
+      "single": true,
+      "detach": true,
+      "command": ["heddly-desktop"]
+    }
+  ],
+  "details": { "command": ["./details"] }
+}

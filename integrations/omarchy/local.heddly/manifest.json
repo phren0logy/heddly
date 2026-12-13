@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "local.heddly",
+  "name": "Heddly",
+  "version": "0.10.0",
+  "author": "Heddly",
+  "description": "Edit and find local tags",
+  "kinds": ["overlay"],
+  "keepLoaded": true,
+  "entryPoints": {"overlay": "Picker.qml"}
+}

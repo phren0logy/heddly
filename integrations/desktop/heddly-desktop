@@ -1,0 +1,16 @@
+#!/bin/sh
+# Accept one explicit local file from an XDG launcher, or show the shared menu.
+set -eu
+case $# in
+  0)
+    if command -v heddly-overlay >/dev/null && heddly-overlay browse 2>/dev/null; then exit 0; fi
+    set -- heddly menu ;;
+  1)
+    if command -v heddly-overlay >/dev/null && heddly-overlay file "$1" 2>/dev/null; then exit 0; fi
+    set -- heddly pick file -- "$1" ;;
+  *) echo "Choose one file at a time." >&2; exit 2 ;;
+esac
+if command -v omarchy-launch-tui >/dev/null; then
+    exec omarchy-launch-tui --app-id=TUI.float --title=Heddly "$@"
+fi
+exec xdg-terminal-exec -e "$@"

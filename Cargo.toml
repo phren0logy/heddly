@@ -1,0 +1,34 @@
+[package]
+name = "heddly"
+version = "0.10.0"
+edition = "2024"
+publish = false
+license = "MIT"
+repository = "https://github.com/phren0logy/heddly"
+
+[dependencies]
+tailnet-sync = { git = "https://github.com/phren0logy/tailnet-sync", tag = "v0.1.3" }
+nucleo-matcher = "0.3.1"
+anyhow = "1"
+automerge = "=0.12.0"
+caseless = "=0.2.2"
+clap = { version = "4.6", features = ["derive", "env"] }
+crossterm = "0.29"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+unicode-normalization = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+dunce = "1"
+clipboard-win = "5"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event", "fs", "process"] }

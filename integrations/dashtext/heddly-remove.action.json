@@ -1,0 +1,17 @@
+{
+  "name": "Remove tag",
+  "group": "Heddly",
+  "prompts": [
+    {
+      "key": "tag",
+      "label": "Tag to remove"
+    }
+  ],
+  "steps": [
+    {
+      "type": "script",
+      "script": "heddly-action",
+      "text": "{\"op\": \"remove\", \"id\": \"[[uuid]]\", \"tag\": \"[[prompt:tag|json_escape]]\"}"
+    }
+  ]
+}
