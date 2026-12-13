@@ -18,3 +18,36 @@ These checks run on demand, outside CI and `cargo test`. The first build may dow
 - **Windows** delivers the hotkey notification inside the test process, checks pending edits and cancellation, and runs the Explorer command on a Unicode path with spaces and special characters. A temporary registry key under `HKCU\Software\HeddlyTest-<id>` exercises registration, protection of customizations and removal.
 
 The tests use disposable libraries and leave the installed app, real clipboard and system shortcuts alone. They do not start a sync exchange. They cannot tell you whether another app owns a shortcut, whether a live Finder or Explorer menu is visible, or how a window behaves across desktop spaces. Check those separately before release using the [Mac](../integrations/macos/README.md) and [Windows](../integrations/windows/README.md) pilot guides.
+
+## Plan for the remaining desktop checks
+
+Keep the default commands offscreen and outside CI. Add an explicit live mode to the same runners only after the isolation checks below pass. Proposed commands are `./test-desktop --live` and `.\test-desktop.ps1 -Live`. Neither option exists yet.
+
+### 1. Reproduce the Mac warning and panel timeout
+
+Start here because the passing tests now use separate processes for cancel and save. They leave one important case untested.
+
+- Run the same signed test bundle with no file, a direct file request and a Finder service request using the private pasteboard. Capture the failing stage, warning count and exit status. Check that the worker can read the intended file and that only a confirmed save changes its tags.
+- In one running app, open a file, stage a change, cancel, reopen the same file and save. Record when the panel closes, the worker exits and the next query completes. Compare the offscreen run with an actual window in a disposable login. Keep the separate tests for diagnosis.
+- Require ten consecutive successful reopen cycles with no stale tags or stranded workers. Fix any product failure and add a regression test. If only the test harness emits the warning, document the reproducer and impact. Keep unexplained warnings visible and never relax permissions to silence them.
+
+### 2. Make live runs safe and repeatable
+
+Use a disposable login or a restorable desktop virtual machine. Test on a real Mac for Spaces and a real Omarchy session for Hyprland. Finder and Explorer can start a different process with a different environment. A temporary database in the launching terminal alone cannot guarantee isolation.
+
+- Before sending input, verify the test account, expected build, disabled sync and disposable database from the receiving process. Abort if any cannot be confirmed. Use synthetic files only. Never quit the user's copy, change system permissions or overwrite existing shortcuts.
+- Scope input to the test desktop and expected window. Stop on unexpected focus. Give each step a deadline. On failure or interruption, remove test registrations and files, stop test processes and verify cleanup. Prove this by interrupting a run.
+- Print a short result per check with the platform, build, failed step and elapsed time. Distinguish a missing permission or unavailable desktop from a pass. Keep paths, clipboard content and screenshots out of logs.
+
+### 3. Exercise real desktop behavior
+
+Start with one end-to-end Mac run, then reuse the same scenarios on Windows and Omarchy. Automate through native desktop controls where available. If the OS prevents observation, report the specific step for a person to verify.
+
+| Scenario | Pass condition |
+| --- | --- |
+| Shortcut available and occupied | Super+Y, Option+Y or Ctrl+Alt+Y opens one focused picker. With a test app holding the key or a conflicting compositor binding, Heddly leaves it alone and remains reachable from the launcher, menu or tray. Release the conflict and retest after restarting the test copy. |
+| File menu | Invoke **Tag in Heddly** from Finder or Explorer, including the Windows 11 extended menu where applicable. A Unicode filename with spaces and special characters reaches the correct file. Escape leaves it unchanged. Reopen and save exactly one tag. Verify by CLI. |
+| Focus and return | Switch workspaces with a partial query and staged edit. Summon again, type and confirm the same picker receives input without losing either value. Dismiss and verify focus returns to the invoking app. Repeat with a second display when available. |
+| Install and rollback | In the disposable environment, install the previous pilot, upgrade, then roll back. At each step verify the icon, one working menu action, shortcut behavior and unchanged test assignments. After removal, check for stale registrations and workers. |
+
+Run the live checks before a desktop release or after changing the picker, launcher or installer. Keep the fast offscreen runs for everyday work. A wrong file, lost edit, unintended write or failed cleanup blocks release on the affected platform.
