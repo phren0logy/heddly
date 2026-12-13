@@ -2,8 +2,17 @@
 # Local desktop checks only. Run from any directory, with no installed pilot.
 set -euo pipefail
 cd "$(dirname "$0")"
-unset HEDDLY_DB HEDDLY_REVIEW_HELPER HEDDLY_TEST_HELPER DASHTEXT_BIN FLATPAK_ID PYTHONOPTIMIZE
+unset HEDDLY_DB HEDDLY_REVIEW_HELPER HEDDLY_TEST_HELPER DASHTEXT_BIN FLATPAK_ID PYTHONOPTIMIZE HEDDLY_PROBE HEDDLY_WINDOW
 export CARGO_TARGET_DIR="$PWD/target" PYTHONDONTWRITEBYTECODE=1
+# A version-manager shim can be on PATH before an installed Rust toolchain.
+if ! cargo --version >/dev/null 2>&1 && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+fi
+case "$*" in
+    --live|--check-live) exec python3 integrations/desktop/live.py "$1" ;;
+    "") ;;
+    *) echo "Usage: ./test-desktop [--live|--check-live]" >&2; exit 2 ;;
+esac
 case "$(uname -s)" in
     Darwin)
         export TMPDIR=/private/tmp

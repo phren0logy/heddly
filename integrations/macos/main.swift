@@ -446,7 +446,10 @@ struct Heddly {
             delegate.launch = try launchRequest(FileHandle.standardInput.readDataToEndOfFile())
         }
         #if PANEL_TEST
-        app.setActivationPolicy(.prohibited)
+        let visible = Worker.environment["HEDDLY_WINDOW"] == "visible" && Worker.environment["HEDDLY_PROBE"] != nil
+        if visible && NSUserName() != "heddly-test" { exit(2) }
+        app.setActivationPolicy(visible ? .accessory : .prohibited)
+        if visible { app.finishLaunching() }
         do { try delegate.testPanel() }
         catch {
             if let folder = Worker.environment["PANEL_TEST_DIR"] {
@@ -483,7 +486,29 @@ extension Picker {
         }
         guard let folder = Worker.environment["PANEL_TEST_DIR"],
               Worker.environment["HEDDLY_DB"] == folder + "/test.db" else { throw PilotError("Missing test library") }
-        if let launch {
+        if let token = Worker.environment["HEDDLY_PROBE"] {
+            let visible = Worker.environment["HEDDLY_WINDOW"] == "visible"
+            if visible { testing = false }
+            show()
+            guard let session = worker else { throw PilotError("Missing worker") }
+            func matches() -> Bool {
+                rows.count == 1 && rows.first?["name"] as? String == token + ".txt"
+            }
+            func focused() -> Bool {
+                !visible || (NSApp.isActive && panel.isKeyWindow && field.currentEditor() != nil &&
+                    panel.firstResponder === field.currentEditor())
+            }
+            try waitFor { matches() && focused() }
+            try Data(token.utf8).write(to: URL(fileURLWithPath: folder + "/ready"), options: .atomic)
+            try waitFor { FileManager.default.fileExists(atPath: folder + "/go") || !focused() }
+            guard focused() else { throw PilotError("Lost picker focus") }
+            field.stringValue = token
+            refresh()
+            try waitFor { matches() || !focused() }
+            guard focused() else { throw PilotError("Lost picker focus") }
+            key(kVK_Escape)
+            try waitFor { worker == nil && !session.isRunning }
+        } else if let launch {
             show()
             action(launch)
             if launch["target"] as? String == "demo:offline" {

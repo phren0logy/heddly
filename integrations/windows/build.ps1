@@ -1,4 +1,4 @@
-param([switch]$Test)
+param([switch]$Test, [switch]$Probe)
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..\..')
 try {
@@ -13,9 +13,9 @@ try {
         'integrations\windows\Desktop.cs','integrations\windows\Picker.cs','integrations\windows\Worker.cs')
     & $csc /target:winexe /out:target\release\HeddlyPicker.exe @flags
     if ($LASTEXITCODE) { throw 'Picker build failed' }
-    if ($Test) {
+    if ($Test -or $Probe) {
         & $csc /target:exe /define:PANEL_TEST /out:target\release\PanelTest.exe @flags integrations\windows\Check.cs
         if ($LASTEXITCODE) { throw 'Test build failed' }
-        & "$PSScriptRoot\check.ps1"
+        if ($Test) { & "$PSScriptRoot\check.ps1" }
     }
 } finally { Pop-Location }

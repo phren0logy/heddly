@@ -69,7 +69,7 @@ Run `target/debug/heddly menu` in the same terminal to try the picker. Unset `HE
 - Files use canonical paths. On Unix, a changed device or inode flags the binding for review. Moving a file does not automatically relink it. Draft references require a library alias and UUID. Run `heddly dashtext` to select by title and choose native tag suggestions. `heddly browse --dashtext` includes titles when searching. Only `default:UUID` references open through Dashtext. Heddly never reads its database directly.
 - Use `heddly pick file PATH` to edit one file, `heddly prompt` to paste a target or `heddly browse --edit` to change tags on an existing item. Apps can call `heddly api` without opening a picker.
 
-**Test the desktop locally** with `./test-desktop` on Linux or macOS, or `.\test-desktop.ps1` in Windows PowerShell. The [desktop tests](docs/desktop-testing.md) build from source and use disposable libraries. They run only when requested.
+**Test the desktop locally** with `./test-desktop` on Linux or macOS, or `.\test-desktop.ps1` in Windows PowerShell. The [desktop tests](docs/desktop-testing.md) build from source and use disposable libraries. They run only when requested. Rehearse [live test isolation](docs/desktop-testing.md#2-make-live-runs-safe-and-repeatable) with `./test-desktop --check-live` or `.\test-desktop.ps1 -CheckLive`.
 
 Run `cargo test --locked` for the [pilot checks](docs/experiments.md#local-pilot). See the [engine decision](docs/decisions.md#storage-decision) for what the pilot tests and the original design tradeoffs.
 

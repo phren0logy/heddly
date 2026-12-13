@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
@@ -64,14 +65,43 @@ namespace Heddly {
             }
             await Until(() => closed);
         }
+        async Task Probe(string token) {
+            var folder = Environment.GetEnvironmentVariable("PANEL_TEST_DIR");
+            var visible = Environment.GetEnvironmentVariable("HEDDLY_WINDOW") == "visible";
+            Require(Path.Combine(folder, "test.db") == Environment.GetEnvironmentVariable("HEDDLY_DB"), "Wrong database");
+            if (visible) {
+                Require(Environment.UserName.Equals("heddly-test", StringComparison.OrdinalIgnoreCase), "Wrong account");
+                Window.Show();
+                Window.Activate();
+            }
+            Func<bool> focused = () => !visible || (Window.IsActive && query.IsKeyboardFocused);
+            Func<bool> matches = () => results.Items.Count == 1 && ((Row)results.Items[0]).Name == token + ".txt";
+            Begin("browse", "");
+            await Until(() => matches() && focused());
+            File.WriteAllText(Path.Combine(folder, "ready.tmp"), token);
+            File.Move(Path.Combine(folder, "ready.tmp"), Path.Combine(folder, "ready"));
+            await Until(() => !focused() || File.Exists(Path.Combine(folder, "go")));
+            Require(focused(), "Lost picker focus");
+            query.Text = token;
+            await Until(() => !focused() || matches());
+            Require(focused(), "Lost picker focus");
+            Handle(Key.Escape, ModifierKeys.None, false);
+            await Until(() => closed);
+            File.WriteAllText(Path.Combine(folder, "passed"), "ok");
+        }
+
         public static int Check(Application app, string[] request) {
             var result = 1;
             Require(!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HEDDLY_DB")), "Private database required");
             app.Dispatcher.BeginInvoke(new Action(async () => {
                 try {
                     using (var desktop = new Desktop()) {
-                        var panel = request[0] == "browse" ? desktop.Shortcut() : new Picker();
-                        await panel.Exercise(request, desktop);
+                        var token = Environment.GetEnvironmentVariable("HEDDLY_PROBE");
+                        if (token != null) await new Picker().Probe(token);
+                        else {
+                            var panel = request[0] == "browse" ? desktop.Shortcut() : new Picker();
+                            await panel.Exercise(request, desktop);
+                        }
                     }
                     result = 0;
                 }

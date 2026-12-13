@@ -21,7 +21,7 @@ The tests use disposable libraries and leave the installed app, real clipboard a
 
 ## Plan for the remaining desktop checks
 
-Keep the default commands offscreen and outside CI. Add an explicit live mode to the same runners only after the isolation checks below pass. Proposed commands are `./test-desktop --live` and `.\test-desktop.ps1 -Live`. Neither option exists yet.
+The default tests stay offscreen. The optional isolation checks below prepare for testing a visible picker. All three modes run outside CI.
 
 ### 1. Mac panel lifecycle and pasteboard diagnostics
 
@@ -33,11 +33,20 @@ On the test Mac, each Finder service case printed `sandbox_extension_consume fai
 
 ### 2. Make live runs safe and repeatable
 
-Use a disposable login or a restorable desktop virtual machine. Test on a real Mac for Spaces and a real Omarchy session for Hyprland. Finder and Explorer can start a different process with a different environment. A temporary database in the launching terminal alone cannot guarantee isolation.
+Start with the private rehearsal. It works under your usual account and needs no Heddly installation. The optional modes need Python 3.9+ (on Windows, `py -3` or `python.exe`). Linux requires the Omarchy shell and Quickshell. The rehearsal uses Sway with no physical inputs.
 
-- Before sending input, verify the test account, expected build, disabled sync and disposable database from the receiving process. Abort if any cannot be confirmed. Use synthetic files only. Never quit the user's copy, change system permissions or overwrite existing shortcuts.
-- Scope input to the test desktop and expected window. Stop on unexpected focus. Give each step a deadline. On failure or interruption, remove test registrations and files, stop test processes and verify cleanup. Prove this by interrupting a run.
-- Print a short result per check with the platform, build, failed step and elapsed time. Distinguish a missing permission or unavailable desktop from a pass. Keep paths, clipboard content and screenshots out of logs.
+| Mode | Omarchy and macOS | Windows PowerShell |
+| --- | --- | --- |
+| Rehearse privately | `./test-desktop --check-live` | `.\test-desktop.ps1 -CheckLive` |
+| Show the test picker | `./test-desktop --live` | `.\test-desktop.ps1 -Live` |
+
+**Rehearsal** interrupts a private picker after it identifies its library and checks cleanup. It then starts fresh, searches for a synthetic file, dismisses the picker and checks that assignments stayed unchanged.
+
+**Visible mode** requires an existing disposable desktop login named `heddly-test`. Use a separate account or a restorable virtual machine with that account. Sign in graphically, open a terminal in that account’s checkout, run the command and leave focus on the picker. Use Hyprland on Omarchy. The runner checks the operating system account, so setting a different username in the environment does not enable this mode. It never creates an account, changes permissions or installs anything.
+
+Both modes stage a test build, verify the CLI digest and disable sync in a fresh library. Before applying a query, the runner checks that the picker sees the unique filename seeded for that run. The test uses the picker's own controls. It sends no global keys, opens no documents and registers no shortcuts or file actions. Visible mode checks focus before entering the query and before dismissal. Losing focus or hitting a deadline fails the check.
+
+Each result shows the platform, a short CLI build hash, the step and elapsed time since launch. Exit 0 means the selected checks passed, 1 means a check failed, 2 means a prerequisite blocked the run, and 130 reports an interruption handled by the runner. A blocked live run says nothing about visible behavior. If the build fails, run the regular desktop command to see compiler diagnostics.
 
 ### 3. Exercise real desktop behavior
 
