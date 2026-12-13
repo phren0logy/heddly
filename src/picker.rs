@@ -38,9 +38,12 @@ pub fn filter(suggestions: &[String]) -> Result<Option<Vec<String>>> {
 
 pub fn target() -> Result<Option<String>> {
     let mut ui = Picker::new(Mode::Target, vec![], vec![]);
-    Ok(ui
-        .run("Tag a file, web address or Dashtext link", |_| Ok(()))?
-        .map(|_| ui.query))
+    let title = if crate::flatpak() {
+        "Tag a file in Documents or a web address"
+    } else {
+        "Tag a file, web address or Dashtext link"
+    };
+    Ok(ui.run(title, |_| Ok(()))?.map(|_| ui.query))
 }
 
 pub fn choose(title: &str, rows: &[String]) -> Result<Option<usize>> {

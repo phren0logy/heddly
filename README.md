@@ -7,7 +7,8 @@ Use one set of tags across your desktop. Tag a contractor’s quote and a suppli
 ## Start here
 
 - **New to Heddly?** [Try the user tutorial](docs/tutorial.md). Build a small project, find it again and repair a moved file in a temporary library.
-- **Setting up your desktop?** Follow the [Linux installation guide](integrations/desktop/README.md) and optionally enable the [Omarchy picker](integrations/omarchy/README.md).
+- **Linux x86-64 download** · [Get the Flatpak](https://github.com/phren0logy/heddly/releases/download/v0.10.0/Heddly-0.10.0-x86_64.flatpak) for a local terminal picker with a separate library. See [installation and permissions](integrations/flatpak/README.md).
+- **Want Omarchy or device sync?** Follow the [Linux installation guide](integrations/desktop/README.md) and optionally enable the [Omarchy picker](integrations/omarchy/README.md).
 - **On a Mac?** [Try the menu bar pilot](integrations/macos/README.md) with **Option+Y** and a disposable library.
 - **On Windows?** Open [Heddly for Windows](integrations/windows/README.md) and press **Ctrl+Alt+Y**, or right-click a file and choose **Tag in Heddly**.
 - **Working with an AI agent?** [Find a project and review suggested tags](docs/agent-workflow.md) without returning file paths or URLs to the agent. An optional [Heddly skill](integrations/agents/heddly/SKILL.md) guides the workflow.

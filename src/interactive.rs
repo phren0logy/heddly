@@ -351,8 +351,14 @@ pub fn menu(db: &mut Library, path: &Path) -> Result<()> {
         "Copy folder path for Save As",
     ]
     .map(str::to_owned);
+    // Host-only Draft and clipboard helpers are unavailable in the sandbox.
+    let available = if crate::flatpak() {
+        &options[..3]
+    } else {
+        &options[..]
+    };
     loop {
-        let result = match picker::choose("Heddly · Only here", &options)? {
+        let result = match picker::choose("Heddly · Only here", available)? {
             Some(0) => prompt(db, path, None),
             Some(1) => browse(db, path, false, false),
             Some(2) => browse(db, path, false, true),

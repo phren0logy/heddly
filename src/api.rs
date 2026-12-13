@@ -71,18 +71,19 @@ pub fn run(db: &mut Library) -> Result<Value> {
     let mut reply = json!({"version":VERSION,"ok":true});
     match request.command {
         Operation::Capabilities {} => {
-            #[cfg(windows)]
-            let features = json!(["add_existing", "find", "find_kind"]);
-            #[cfg(unix)]
-            let features = json!([
-                "add_existing",
-                "draft_review",
-                "recommend",
-                "async_review",
-                "find",
-                "find_kind",
-                "item_review"
-            ]);
+            let features = if cfg!(windows) || crate::flatpak() {
+                json!(["add_existing", "find", "find_kind"])
+            } else {
+                json!([
+                    "add_existing",
+                    "draft_review",
+                    "recommend",
+                    "async_review",
+                    "find",
+                    "find_kind",
+                    "item_review"
+                ])
+            };
             reply["features"] = features;
         }
         Operation::Find {

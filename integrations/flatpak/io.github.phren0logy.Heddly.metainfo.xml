@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>io.github.phren0logy.Heddly</id>
+  <name>Heddly</name>
+  <summary>Organize files and links with shared tags</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.phren0logy"><name>Andrew Nanton</name></developer>
+  <description>
+    <p>Use a keyboard-driven terminal picker to tag local files and web links,
+    find items by multiple tags and organize related tags into projects.</p>
+    <p>This edition uses its own local library. It can read your Documents
+    folder and works offline. Desktop plugins and device sync require the native build.</p>
+  </description>
+  <launchable type="desktop-id">io.github.phren0logy.Heddly.desktop</launchable>
+  <provides><binary>heddly</binary></provides>
+  <url type="homepage">https://github.com/phren0logy/heddly</url>
+  <url type="bugtracker">https://github.com/phren0logy/heddly/issues</url>
+  <releases><release version="0.10.0" date="2026-12-13" type="development"/></releases>
+  <content_rating type="oars-1.1"/>
+</component>

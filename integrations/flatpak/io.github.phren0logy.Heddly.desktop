@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Heddly
+Comment=Tag files and links in a local library
+Exec=heddly-launch
+Icon=io.github.phren0logy.Heddly
+Terminal=true
+Categories=Utility;
+Keywords=Tags;Search;Files;Links;

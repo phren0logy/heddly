@@ -282,6 +282,11 @@ fn status(hit: &store::Hit) -> &'static str {
     }
 }
 
+fn flatpak() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var("FLATPAK_ID").as_deref() == Ok("io.github.phren0logy.Heddly")
+}
+
 fn default_path() -> Result<PathBuf> {
     if let Some(root) = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)

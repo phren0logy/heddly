@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+# First launch from the desktop. Explicit CLI arguments keep normal CLI semantics.
+if [ "$#" -eq 0 ]; then
+    if [ ! -e "$XDG_DATA_HOME/heddly/library.db" ]; then
+        /app/bin/heddly init
+    fi
+    set -- menu
+fi
+exec /app/bin/heddly "$@"
