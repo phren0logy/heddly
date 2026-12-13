@@ -65,7 +65,7 @@ namespace Heddly {
             }
             await Until(() => closed);
         }
-        async Task Probe(string token) {
+        async Task Probe(string token, string[] request, Desktop desktop) {
             var folder = Environment.GetEnvironmentVariable("PANEL_TEST_DIR");
             var visible = Environment.GetEnvironmentVariable("HEDDLY_WINDOW") == "visible";
             Require(Path.Combine(folder, "test.db") == Environment.GetEnvironmentVariable("HEDDLY_DB"), "Wrong database");
@@ -76,7 +76,6 @@ namespace Heddly {
             }
             Func<bool> focused = () => !visible || (Window.IsActive && query.IsKeyboardFocused);
             Func<bool> matches = () => results.Items.Count == 1 && ((Row)results.Items[0]).Name == token + ".txt";
-            Begin("browse", "");
             await Until(() => matches() && focused());
             File.WriteAllText(Path.Combine(folder, "ready.tmp"), token);
             File.Move(Path.Combine(folder, "ready.tmp"), Path.Combine(folder, "ready"));
@@ -85,7 +84,23 @@ namespace Heddly {
             query.Text = token;
             await Until(() => !focused() || matches());
             Require(focused(), "Lost picker focus");
-            Handle(Key.Escape, ModifierKeys.None, false);
+            var decision = File.ReadAllText(Path.Combine(folder, "go"));
+            Require(decision == "cancel" || decision == "save", "Unexpected action");
+            Require(request[0] == "file" && Path.GetDirectoryName(request[1]) == folder, "Invalid file");
+            Begin(request[0], request[1]);
+            await Until(() => editing && !busy && results.Items.Count == 1);
+            Require(focused() && target.Text == request[1] && tags.Count == 0, "Wrong file or focus");
+            Handle(Key.Enter, ModifierKeys.None, false);
+            query.Text = "part";
+            Require(desktop.Shortcut() == this && focused() && query.Text == "part" &&
+                    tags.Count == 1 && tags.Contains("desktop"), "Lost pending edit");
+            query.Text += "ial";
+            await Until(() => results.Items.Count == 1);
+            Require(focused() && query.Text == "partial", "Lost focus after resume");
+            if (decision == "save") {
+                query.Clear();
+                Handle(Key.Enter, ModifierKeys.Control, false);
+            } else Handle(Key.Escape, ModifierKeys.None, false);
             await Until(() => closed);
             File.WriteAllText(Path.Combine(folder, "passed"), "ok");
         }
@@ -97,7 +112,7 @@ namespace Heddly {
                 try {
                     using (var desktop = new Desktop()) {
                         var token = Environment.GetEnvironmentVariable("HEDDLY_PROBE");
-                        if (token != null) await new Picker().Probe(token);
+                        if (token != null) await desktop.Shortcut().Probe(token, request, desktop);
                         else {
                             var panel = request[0] == "browse" ? desktop.Shortcut() : new Picker();
                             await panel.Exercise(request, desktop);

@@ -5,7 +5,7 @@ model_dir="${XDG_DATA_HOME:-$HOME/.local/share}/heddly/semantic"
 D=$(mktemp -d)
 trap 'kill "${swaypid:-}" 2>/dev/null || true; rm -rf "$D"' EXIT
 export PATH="$D:$PWD/integrations/omarchy:$PWD/target/release:/usr/bin" HOME="$D" XDG_RUNTIME_DIR="$D" XDG_CONFIG_HOME="$D/config" XDG_DATA_HOME="$D/data" XDG_CACHE_HOME="$D" XDG_STATE_HOME="$D" QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
-unset OMARCHY_LANGUAGE_FILE HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS HEDDLY_DB
+unset OMARCHY_LANGUAGE_FILE HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY DBUS_SESSION_BUS_ADDRESS HEDDLY_DB
 export OMARCHY_PATH="$D" LC_ALL=C.UTF-8
 # Never invoke a user's configured device in a synthetic session.
 unset HEDDLY_REVIEW_HELPER
@@ -48,9 +48,9 @@ unset SWAYSOCK I3SOCK
 # The shortcut is registered only in the disposable compositor. Its child
 # inherits the library path at compositor startup, before the shell launches.
 export HEDDLY_DB="$D/disposable.db"
-export PATH="$PWD/integrations/desktop:$PATH"
+export PATH="$D/.local/bin:$PWD/integrations/desktop:$PATH"
 printf '%s\n' 'output * resolution 1280x800' 'bindsym Mod4+y exec env WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" heddly-desktop' > "$D/swayconfig"
-WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 sway -c "$D/swayconfig" >"$D/log" 2>&1 &
+WLR_HEADLESS_OUTPUTS=1 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 sway -c "$D/swayconfig" >"$D/log" 2>&1 &
 swaypid=$!
 for n in {1..100}; do
     for socket in "$D"/wayland-*; do
@@ -683,4 +683,5 @@ PYINDEX
     state | jq -c '{firstKey,firstRows}'
 done
 if grep -E 'ERROR|Picker.qml.*(Error|warning|undefined|Unable to assign)|Binding loop' "$D/qs.log"; then exit 1; fi
+source integrations/omarchy/check-workspace.sh
 echo "Headless overlay passed"

@@ -8,10 +8,22 @@ export CARGO_TARGET_DIR="$PWD/target" PYTHONDONTWRITEBYTECODE=1
 if ! cargo --version >/dev/null 2>&1 && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
     export PATH="$HOME/.cargo/bin:$PATH"
 fi
+unset HEDDLY_PREVIOUS
+if [[ $# == 2 && $1 == --previous ]]; then
+    if [[ $(uname -s) == Darwin ]]; then exec python3 integrations/desktop/live.py "$@"; fi
+    [[ -d /usr/share/omarchy/shell && -x $2/target/release/heddly ]] || {
+        echo 'An Omarchy desktop and previously built checkout are required.' >&2
+        exit 2
+    }
+    export HEDDLY_PREVIOUS
+    HEDDLY_PREVIOUS=$(cd "$2" && pwd -P)
+    [[ $HEDDLY_PREVIOUS != "$PWD" ]] || exit 2
+    shift 2
+fi
 case "$*" in
     --live|--check-live) exec python3 integrations/desktop/live.py "$1" ;;
     "") ;;
-    *) echo "Usage: ./test-desktop [--live|--check-live]" >&2; exit 2 ;;
+    *) echo "Usage: ./test-desktop [--live|--check-live|--previous BUILT_CHECKOUT]" >&2; exit 2 ;;
 esac
 case "$(uname -s)" in
     Darwin)
@@ -25,7 +37,7 @@ case "$(uname -s)" in
             python3 "integrations/desktop/$check.py"
         done
         if [[ -d /usr/share/omarchy/shell ]]; then
-            for tool in jq sway wtype qs; do
+            for tool in jq sway swaymsg wtype qs gio foot; do
                 command -v "$tool" >/dev/null || { echo "Missing Omarchy test dependency: $tool" >&2; exit 1; }
             done
             log=$(mktemp)
@@ -35,7 +47,8 @@ case "$(uname -s)" in
                 cat "$log" >&2
                 exit 1
             fi
-            echo "PASS Omarchy overlay"
+            echo "PASS Omarchy file action, shortcut conflict, workspace change and focus return"
+            if [[ -n ${HEDDLY_PREVIOUS:-} ]]; then echo "PASS previous install, upgrade and rollback"; fi
         else
             echo "SKIP Omarchy overlay (Omarchy shell not installed)"
         fi

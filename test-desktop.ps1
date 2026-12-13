@@ -1,10 +1,11 @@
-param([switch]$Live, [switch]$CheckLive)
+param([switch]$Live, [switch]$CheckLive, [string]$Previous)
 # Run the native WPF and Explorer checks in a child process so no environment changes leak.
 $ErrorActionPreference = 'Stop'
-if ($args.Count) { throw 'Usage: .\test-desktop.ps1 [-Live | -CheckLive]' }
-if ($Live -or $CheckLive) {
-    if ($Live -and $CheckLive) { throw 'Choose -Live or -CheckLive' }
+if ($args.Count) { throw 'Usage: .\test-desktop.ps1 [-Live | -CheckLive | -Previous BUILT_CHECKOUT]' }
+if ($Live -or $CheckLive -or $Previous) {
+    if (($Live -and $CheckLive) -or ($Previous -and ($Live -or $CheckLive))) { throw 'Choose one mode' }
     $mode = if ($Live) { '--live' } else { '--check-live' }
+    if ($Previous) { $mode = @('--previous', (Resolve-Path -LiteralPath $Previous).Path) }
     Push-Location $PSScriptRoot
     try {
         if (Get-Command py.exe -ErrorAction SilentlyContinue) {

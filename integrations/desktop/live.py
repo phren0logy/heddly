@@ -156,7 +156,12 @@ def exercise(root, live, interrupt):
     with contextlib.ExitStack() as stack:
         stage = "start picker"
         native = WINDOWS or MAC
-        args = [gui] if native else linux(root, env, live, stack)
+        if native:
+            document = root / "Café & 100% 範例.txt"
+            document.write_text("synthetic")
+            args = [gui, "--file", document]
+        else:
+            args = linux(root, env, live, stack)
         p = stack.enter_context(child(args, env))
         stage = "verify receiving picker"
         if native:
@@ -177,17 +182,99 @@ def exercise(root, live, interrupt):
             raise RehearsalStop
         stage = "focused search and dismissal" if live else "private search and dismissal"
         if native:
-            (root / "go").touch()
-            require(p.wait(timeout=12) == 0 and (root / "passed").is_file())
+            for action in ("cancel", "save"):
+                if action == "save":
+                    for marker in ("ready", "go", "passed"):
+                        (root / marker).unlink()
+                    p = stack.enter_context(child(args, env))
+                    wait(p, lambda: (root / "ready").exists())
+                    require((root / "ready").read_text() == token)
+                stage = "file handoff, resume edit and " + action
+                require(json.loads(policy.read_bytes())["enabled"] is False)
+                (root / "next").write_text(action)
+                (root / "next").rename(root / "go")
+                require(p.wait(timeout=15) == 0 and (root / "passed").is_file())
+                after = run(cli, "find", env=env)
+                if action == "cancel":
+                    require(after == before)
+                else:
+                    rows = [json.loads(line) for line in after.splitlines()]
+                    require(len(rows) == 2 and json.loads(before) in rows)
+                    saved, = [row for row in rows if os.path.samefile(row["target"], document)]
+                    require(saved["status"] == "present" and saved["tags"] == ["desktop"])
+                report("PASS", stage)
         else:
             require(ipc("exercise") == b"ok")
             wait(p, lambda: ipc("result") == b"ok")
-        require(run(cli, "find", env=env) == before)
-        report("PASS", stage)
+            require(run(cli, "find", env=env) == before)
+            report("PASS", stage)
 
 
-def main(live):
+def rollback(previous):
+    """Stage production packages without installing them into the current desktop."""
+    global stage
+    import plistlib
+    with tempfile.TemporaryDirectory(dir="/private/tmp" if MAC else None) as tmp:
+        root = Path(tmp).resolve()
+        dest = root / "installed"
+        backup = root / "backup"
+        env = dict(os.environ, HEDDLY_DB=str(root / "test.db"))
+        document = root / "Café & 100% 範例.txt"
+        document.write_text("synthetic")
+        for step, release in (("install", previous / "target/release"),
+                              ("upgrade", RELEASE), ("rollback", previous / "target/release")):
+            stage = "private " + step
+            if step == "upgrade":
+                dest.rename(backup)
+            if step == "rollback":
+                shutil.rmtree(dest)
+                backup.rename(dest)
+            elif MAC:
+                run("ditto", release / "Heddly.app", dest / "Heddly.app")
+            else:
+                dest.mkdir()
+                for name in ("heddly.exe", "HeddlyPicker.exe"):
+                    shutil.copy2(release / name, dest / name)
+            if MAC:
+                app = dest / "Heddly.app"
+                contents = app / "Contents"
+                run("codesign", "--verify", "--deep", "--strict", app)
+                info = plistlib.loads((contents / "Info.plist").read_bytes())
+                require((contents / "Resources" / info["CFBundleIconFile"]).stat().st_size > 0)
+                require([s["NSMessage"] for s in info["NSServices"]] == ["tagFile"])
+                run(contents / "MacOS/Heddly", "--smoke-test",
+                    env=dict(env, HEDDLY_DB=str(root / (step + ".db"))))
+                require((contents / "MacOS/Heddly").read_bytes() ==
+                        (release / "Heddly.app/Contents/MacOS/Heddly").read_bytes())
+            else:
+                require((dest / "HeddlyPicker.exe").read_bytes() == (release / "HeddlyPicker.exe").read_bytes())
+                run("powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                    "integrations/windows/check-install.ps1", dest / "HeddlyPicker.exe", env=env)
+            cli = dest / CLI.relative_to(RELEASE)
+            require(cli.read_bytes() == (release / CLI.relative_to(RELEASE)).read_bytes())
+            if step == "install":
+                run(cli, "init", env=env)
+                run(cli, "sync", "off", env=env)
+                run(cli, "tag", "file", document, "desktop", env=env)
+                original = json.loads(run(cli, "find", env=env))
+            row = json.loads(run(cli, "find", env=env))
+            require(row["id"] == original["id"] and row["tags"] == ["desktop"] and
+                    row["status"] == "present" and os.path.samefile(row["target"], document))
+            require(json.loads(run(cli, "sync", "status", env=env))["enabled"] is False)
+            report("PASS", stage)
+        stage = "private uninstall"
+        shutil.rmtree(dest)
+        require(not dest.exists() and not backup.exists())
+    require(not root.exists())
+    report("PASS", stage)
+
+
+def main(live, previous=None):
     global build, stage
+    if previous is not None and (not (MAC or WINDOWS) or previous == Path.cwd()
+                                 or not (previous / CLI.relative_to(Path.cwd())).is_file()):
+        report("BLOCKED", "provide a different previously built checkout")
+        return 2
     if live and account() != "heddly-test":
         report("BLOCKED", "use the dedicated heddly-test login")
         return 2
@@ -239,12 +326,18 @@ def main(live):
         stage = "interruption cleanup" if interrupt else "cleanup"
         require(not root.exists())
         report("PASS", stage)
+    if previous is not None:
+        rollback(previous)
     return 0
 
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
+        if len(sys.argv) == 3 and sys.argv[1] == "--previous":
+            sys.exit(main(False, Path(sys.argv[2]).resolve()))
+        if len(sys.argv) != 2 or sys.argv[1] not in ("--live", "--check-live"):
+            sys.exit(2)
         sys.exit(main(sys.argv[1] == "--live"))
     except KeyboardInterrupt:
         report("INTERRUPTED", stage)

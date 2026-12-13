@@ -4,7 +4,7 @@ From the repository root, run the command for the machine you want to test. The 
 
 | Desktop | Command | Requirements |
 | --- | --- | --- |
-| Linux | `./test-desktop` | Rust, a C toolchain and Python 3.11+. On Omarchy also install Sway, wtype, jq and Quickshell (`qs`). |
+| Linux | `./test-desktop` | Rust, a C toolchain and Python 3.11+. On Omarchy also install Sway (including `swaymsg`), wtype, jq, foot, GIO and Quickshell (`qs`). |
 | macOS 13+ | `./test-desktop` | Rust, Python 3 and Xcode Command Line Tools with Swift. Run from a logged-in desktop session. |
 | Windows x64 | `.\test-desktop.ps1` | Windows PowerShell 5.1, Rust for MSVC, Visual Studio C++ Build Tools and the 64-bit .NET Framework. |
 
@@ -13,7 +13,7 @@ These checks run on demand, outside CI and `cargo test`. The first build may dow
 ## What a pass covers
 
 - **Linux** drives the terminal picker through a private terminal, exercises concurrent changes, cancellation and file repair, and tests desktop install, upgrade, rollback and removal in temporary homes.
-- **Omarchy** sends Super+Y inside a private Sway session with no physical inputs. It tests the launcher, picker, shortcuts, theme and language changes, and review with simulated apps and a simulated keypad.
+- **Omarchy** sends Super+Y inside a private Sway session with no physical inputs. It launches an installed desktop entry through GIO, checks another command keeps an occupied shortcut, stages an edit, dismisses the panel and resumes it across two workspaces on a second virtual display. A terminal must receive text after dismissal. Theme, language, app and simulated keypad checks run in the same private session.
 - **macOS** checks the bundle signature, icons and Finder service declaration. It passes a file URL through a private pasteboard to the service, then checks focus, cancellation, saving, suggestion toggles and unavailable suggestions offscreen.
 - **Windows** delivers the hotkey notification inside the test process, checks pending edits and cancellation, and runs the Explorer command on a Unicode path with spaces and special characters. A temporary registry key under `HKCU\Software\HeddlyTest-<id>` exercises registration, protection of customizations and removal.
 
@@ -40,7 +40,7 @@ Start with the private rehearsal. It works under your usual account and needs no
 | Rehearse privately | `./test-desktop --check-live` | `.\test-desktop.ps1 -CheckLive` |
 | Show the test picker | `./test-desktop --live` | `.\test-desktop.ps1 -Live` |
 
-**Rehearsal** interrupts a private picker after it identifies its library and checks cleanup. It then starts fresh, searches for a synthetic file, dismisses the picker and checks that assignments stayed unchanged.
+**Rehearsal** interrupts a private picker after it identifies its library and checks cleanup. It then starts fresh and searches for a synthetic file. On Mac and Windows it also sends a second file named `Café & 100% 範例.txt` through the Finder service callback or the Windows file argument parser. It stages a tag and a partial query, calls the picker again and continues typing. The CLI must see no edit after cancellation and exactly one tag on the intended file after a second run saves. These calls exercise the app side of the integration without clicking the operating system's menu.
 
 **Visible mode** requires an existing disposable desktop login named `heddly-test`. Use a separate account or a restorable virtual machine with that account. Sign in graphically, open a terminal in that account’s checkout, run the command and leave focus on the picker. Use Hyprland on Omarchy. The runner checks the operating system account, so setting a different username in the environment does not enable this mode. It never creates an account, changes permissions or installs anything.
 
@@ -50,7 +50,19 @@ Each result shows the platform, a short CLI build hash, the step and elapsed tim
 
 ### 3. Exercise real desktop behavior
 
-Start with one end-to-end Mac run, then reuse the same scenarios on Windows and Omarchy. Automate through native desktop controls where available. If the OS prevents observation, report the specific step for a person to verify.
+For routine testing without disturbing the current desktop, use the default command and the private rehearsal. Neither requires a new account. The private Sway session has its own display sockets and no physical keyboard or mouse. The Mac and Windows tests drive their own controls offscreen. A different workspace on your everyday desktop can still take keyboard focus.
+
+To test rollback, build a **trusted** earlier checkout on the same machine first. From the current checkout, pass the previous checkout directory. This runs binaries from that directory, so never use an untrusted download.
+
+| Platform | Build from the previous checkout | Test from the current checkout |
+| --- | --- | --- |
+| Omarchy | `cargo build --release --locked` | `./test-desktop --previous ../previous` |
+| Mac | `bash integrations/macos/build.sh` | `./test-desktop --previous ../previous` |
+| Windows | `.\integrations\windows\build.ps1` | `.\test-desktop.ps1 -Previous ..\previous` |
+
+Omarchy installs the previous package in a temporary home, upgrades, rolls back and removes it. Each installed launcher is exercised with the current test shell. Mac and Windows stage production files in temporary folders, keep the original as a backup and restore it. The tests check the icon, the Finder service declaration and Mac worker or the Explorer command under a disposable registry key. The CLI verifies that the same item ID and tags survive the package swaps on Mac and Windows. The user's apps stay installed throughout.
+
+**Still requires an isolated interactive desktop.** For visible shell menus, system shortcut ownership, physical display behavior and activation across Spaces, use a disposable machine or virtual machine with its own input and no shared clipboard or personal files. Use the guest's desktop for the checks below. The visible runner checks the picker itself. It does not drive Finder, Explorer or a global keyboard. Keep any unobserved steps pending.
 
 | Scenario | Pass condition |
 | --- | --- |

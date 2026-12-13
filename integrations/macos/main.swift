@@ -506,7 +506,35 @@ extension Picker {
             refresh()
             try waitFor { matches() || !focused() }
             guard focused() else { throw PilotError("Lost picker focus") }
-            key(kVK_Escape)
+            let decision = try String(contentsOfFile: folder + "/go", encoding: .utf8)
+            guard CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--file",
+                  ["cancel", "save"].contains(decision) else { throw PilotError("Invalid probe") }
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let url = URL(fileURLWithPath: CommandLine.arguments[2])
+            guard url.deletingLastPathComponent().path == folder,
+                  board.writeObjects([url as NSURL]) else { throw PilotError("Invalid file") }
+            field.stringValue = ""
+            var error: NSString?
+            tagFile(board, userData: nil, error: &error)
+            if let error { throw PilotError(error as String) }
+            try waitFor { editing && !rows.isEmpty }
+            guard focused(), tags.isEmpty, rows.first?["tag"] as? String == "desktop"
+                else { throw PilotError("Unexpected file editor") }
+            key(kVK_Return)
+            field.stringValue = "part"
+            refresh()
+            show()
+            guard focused(), worker === session, field.stringValue == "part", tags == ["desktop"]
+                else { throw PilotError("Lost pending edit") }
+            field.stringValue = "partial"
+            refresh()
+            try waitFor { !rows.isEmpty }
+            guard focused(), tags == ["desktop"] else { throw PilotError("Lost focus after resume") }
+            if decision == "save" {
+                field.stringValue = ""
+                key(kVK_Return, .command)
+            } else { key(kVK_Escape) }
             try waitFor { worker == nil && !session.isRunning }
         } else if let launch {
             show()
