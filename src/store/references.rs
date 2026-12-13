@@ -80,7 +80,8 @@ pub(super) fn fingerprint(path: &str) -> Option<(String, String)> {
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS shared_targets(
-        item TEXT PRIMARY KEY, kind TEXT NOT NULL,target TEXT NOT NULL,digest TEXT);",
+        item TEXT PRIMARY KEY, kind TEXT NOT NULL,target TEXT NOT NULL,digest TEXT);
+        CREATE INDEX IF NOT EXISTS by_reference ON shared_targets(kind,target);",
     )?;
     Ok(())
 }

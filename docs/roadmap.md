@@ -3,7 +3,7 @@
 ## 0.11 priorities, in order
 
 1. **AI agent integration.** Use the [Heddly skill](../integrations/agents/heddly/SKILL.md) and [agent workflow](agent-workflow.md) to narrow mixed results, explain matches and hand off a proposal without exposing targets or writing tags. Verify ambiguous results, partial pages, cancellation and unavailable review.
-2. **Cross-platform sync and duplicates.** Upgrade to tailnet-sync 0.1.4. Exercise three disposable replicas with offline edits, simultaneous creation of the same target, interruption and reconnect. Preserve assignments and show unresolved conflicts. A wrong open blocks rollout.
+2. **Cross-platform sync and duplicates.** The pilot uses tailnet-sync 0.1.5. Three replicas now [combine exact portable references](sync.md#same-item-tagged-on-different-devices) while preserving local IDs. Keep file conflicts visible and test interruptions on real networks. A wrong open blocks rollout.
 3. **Native desktop testing.** Test shortcuts, Explorer and Finder actions, picker focus, cancellation, and upgrades and rollback on real desktops. Verify the Omarchy and Dashtext handoff, including a draft arriving after its tags.
 
 Use the [project boundaries](product.md#who-owns-what) to route issues and the [acceptance scenarios](scenarios.md) to reproduce them with disposable data.
@@ -25,7 +25,7 @@ The 0.10 [acceptance checks](scenarios.md#010-pilot) cover repair across filesys
 ## Follow-up experiments
 
 1. **Repair verification.** [Locate file](sync.md#repair-a-file) and alias search shipped in the 0.9 pilot. Repeat the [repair matrix](retrieval-plan.md#first-pilot) across restarts, storage devices and filesystems. Check creation-time availability and keep ambiguous items separate.
-2. **Project retrieval.** Try Ctrl+K → Preview items tagged… on a result. Test Project Preview and the basket in real workflows before adding saved filters or multi-file input. Keep explicit connections on paper until duplicate item identity and protocol compatibility are resolved. See the [decision criteria](retrieval-plan.md).
+2. **Project retrieval.** Try Ctrl+K → Preview items tagged… on a result. Test Project Preview and the basket in real workflows before adding saved filters or multi-file input. Keep explicit connections on paper until there is a portable identity for connections and a compatible protocol. See the [decision criteria](retrieval-plan.md).
 3. **Interoperability.** Consider selected-file metadata import only with a real consumer and a confirmation preview. Keep native writes, additional platforms and background indexing deferred.
 
 ## macOS pilot

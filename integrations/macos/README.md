@@ -59,6 +59,8 @@ Run `"$cli" sync on` to opt back in. No login item is installed.
 With Rust and Apple's command line developer tools installed, run from the repository root on a Mac.
 
 ```sh
+# SQLite refuses symlinked paths such as /var/folders. Use the physical path.
+export TMPDIR="$(cd "${TMPDIR:-/private/tmp}" && pwd -P)"
 cargo test --locked
 bash integrations/macos/build.sh
 trial=$(mktemp -d)

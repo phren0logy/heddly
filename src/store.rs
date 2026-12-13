@@ -102,6 +102,8 @@ impl Library {
             db.query_one("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))? == "wal",
             "expected WAL mode"
         );
+        references::schema(&db)?;
+        db.execute_batch(include_str!("store/assignments.sql"))?;
         Ok(Self(db))
     }
 
@@ -128,8 +130,11 @@ impl Library {
             "Unknown item or wrong kind"
         );
         ensure!(
-            !tx.prepare("SELECT 1 FROM bindings WHERE item=? OR (kind=? AND target=?)")?
-                .exists([item.as_str(), kind, target])?,
+            !tx.prepare(
+                "SELECT 1 FROM bindings WHERE item=?1 OR (kind=?2 AND target=?3)
+                 UNION ALL SELECT 1 FROM item_aliases WHERE source=?1"
+            )?
+            .exists([item.as_str(), kind, target])?,
             "Item or target already linked"
         );
         tx.execute(
@@ -152,7 +157,9 @@ impl Library {
     ) -> Result<Vec<String>> {
         let mut stmt = db.prepare(
             "SELECT DISTINCT b.identity,l.label FROM bindings b
-            LEFT JOIN links x ON x.item=b.item
+            LEFT JOIN links x ON x.item IN (
+                SELECT b.item UNION ALL SELECT source FROM item_aliases WHERE destination=b.item
+            )
             LEFT JOIN labels l ON x.tag=l.tag AND l.current=1
             WHERE b.kind=? AND b.target=? ORDER BY l.lookup,l.label",
         )?;
@@ -318,7 +325,7 @@ impl Library {
                 continue;
             }
             let active: bool = tx.query_one(
-                "SELECT EXISTS(SELECT 1 FROM links WHERE item=? AND tag=?)",
+                "SELECT EXISTS(SELECT 1 FROM assignments WHERE item=? AND tag=?)",
                 params![id.to_string(), tag],
                 |r| r.get(0),
             )?;
@@ -362,6 +369,11 @@ impl Library {
         ensure!(
             doc.get(ROOT, format!("item/{id}"))?.is_some(),
             "unknown item"
+        );
+        ensure!(
+            !tx.prepare("SELECT 1 FROM item_aliases WHERE source=?")?
+                .exists([id.to_string()])?,
+            "Duplicate item. Refresh the search and use the local item ID."
         );
         let changed = remove_tokens(&tx, &mut doc, id, &tag)?;
         if changed {
@@ -529,7 +541,7 @@ impl Library {
              )
              SELECT l.label, m.exact FROM matches m JOIN labels l USING(tag)
              WHERE l.current=1 ORDER BY m.exact DESC,
-             (SELECT count(DISTINCT item) FROM links WHERE tag=m.tag) DESC,
+             (SELECT count(DISTINCT item) FROM assignments WHERE tag=m.tag) DESC,
              l.lookup,l.tag LIMIT ?2",
         )?;
         let mut rows = stmt.query(params![key, limit as i64])?;
@@ -548,7 +560,7 @@ impl Library {
         Ok(self
             .0
             .prepare(
-                "SELECT label,count(DISTINCT item) FROM labels LEFT JOIN links USING(tag)
+                "SELECT label,count(DISTINCT item) FROM labels LEFT JOIN assignments USING(tag)
             WHERE current=1 GROUP BY labels.tag ORDER BY lookup,labels.tag",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -560,21 +572,22 @@ impl Library {
             .iter()
             .map(|s| label(s).map(|v| lookup(&v)))
             .collect::<Result<_>>()?;
-        let hint = if self.0.table_exists(None, "shared_targets")? {
-            "CASE WHEN b.target IS NULL THEN (SELECT target FROM shared_targets WHERE item=i.id) END"
-        } else {
-            "NULL"
-        };
-        // Keep the item scan outermost so SQLite sorts only one item's labels
-        // at a time. Grouping every assignment first delays the first preview.
+        let tx = self.0.unchecked_transaction()?;
+        let source = assignment_source(&tx)?;
         let mut sql = format!(
-            "SELECT i.id,i.kind,b.target,coalesce(b.identity,''),l.label,{hint}
-            FROM items i LEFT JOIN bindings b ON i.id=b.item CROSS JOIN links a ON i.id=a.item
+            "SELECT i.id,i.kind,b.target,coalesce(b.identity,''),l.label,
+            CASE WHEN b.target IS NULL THEN (SELECT target FROM shared_targets WHERE item=i.id) END
+            FROM items i LEFT JOIN bindings b ON i.id=b.item {source_join} {source} a ON i.id=a.item
             JOIN labels l ON l.tag=a.tag AND l.current=1 WHERE 1",
+            source_join = if source == "links" {
+                "CROSS JOIN"
+            } else {
+                "JOIN"
+            }
         );
-        sql.push_str(&matching_items(keys.len(), exact));
+        sql.push_str(&matching_items(keys.len(), exact, source));
         sql.push_str(" ORDER BY i.id,l.lookup,l.label");
-        let mut stmt = self.0.prepare(&sql)?;
+        let mut stmt = tx.prepare(&sql)?;
         let mut rows = stmt.query(params_from_iter(keys))?;
         let mut hits: Vec<Hit> = Vec::new();
         while let Some(row) = rows.next()? {
@@ -622,11 +635,20 @@ fn matching_tags(n: usize, exact: bool) -> String {
     sql
 }
 
-fn matching_items(count: usize, exact: bool) -> String {
+// The normal indexed join avoids sorting an entire project on first open.
+// Check and query in one read transaction so a concurrent sync cannot slip in.
+fn assignment_source(db: &Connection) -> Result<&'static str> {
+    let grouped = db
+        .prepare("SELECT 1 FROM item_aliases LIMIT 1")?
+        .exists([])?;
+    Ok(if grouped { "assignments" } else { "links" })
+}
+
+fn matching_items(count: usize, exact: bool, source: &str) -> String {
     (1..=count)
         .map(|n| {
             format!(
-                " AND i.id IN (SELECT item FROM links WHERE tag IN ({}))",
+                " AND i.id IN (SELECT item FROM {source} WHERE tag IN ({}))",
                 matching_tags(n, exact)
             )
         })
@@ -648,16 +670,34 @@ mod repair;
 use catalogue::merge_tags;
 pub use repair::Repair;
 
-fn remove_tokens(db: &Connection, doc: &mut AutoCommit, id: Uuid, tag: &str) -> Result<bool> {
-    // Remove only observed additions. A peer's unseen token survives a merge.
-    let mut keys = db.prepare("SELECT token FROM links WHERE item=? AND tag=?")?;
-    let mut changed = false;
-    for key in keys.query_map(params![id.to_string(), tag], |r| r.get::<_, String>(0))? {
-        doc.delete(ROOT, key?)?;
-        changed = true;
+fn remove_tokens(
+    tx: &rusqlite::Transaction<'_>,
+    doc: &mut AutoCommit,
+    id: Uuid,
+    tag: &str,
+) -> Result<bool> {
+    // Gather first: saving a document rebuilds the links in its bucket.
+    let mut groups = std::collections::BTreeMap::<u8, Vec<String>>::new();
+    let mut keys = tx.prepare("SELECT source,token FROM assignments WHERE item=? AND tag=?")?;
+    let mut rows = keys.query(params![id.to_string(), tag])?;
+    while let Some(row) = rows.next()? {
+        let source = Uuid::parse_str(row.get_ref(0)?.as_str()?)?;
+        groups.entry(bucket(source)).or_default().push(row.get(1)?);
     }
+    drop(rows);
     drop(keys);
-    Ok(changed)
+    let local = groups.remove(&bucket(id)).unwrap_or_default();
+    for key in &local {
+        doc.delete(ROOT, key.as_str())?;
+    }
+    for (n, keys) in groups {
+        let mut other = load(tx, n)?;
+        for key in keys {
+            other.delete(ROOT, key)?;
+        }
+        save(tx, n, &mut other)?;
+    }
+    Ok(!local.is_empty())
 }
 
 fn resolve(db: &Connection, key: &str) -> Result<Option<String>> {

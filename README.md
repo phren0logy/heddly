@@ -60,7 +60,7 @@ target/debug/heddly find home quotes
 
 Run `target/debug/heddly menu` in the same terminal to try the picker. Unset `HEDDLY_DB` when finished. The default library is `$XDG_DATA_HOME/heddly/library.db` or `~/.local/share/heddly/library.db`. Override it with `--db PATH` or `HEDDLY_DB`. The library is unencrypted. Use disposable data while the format evolves. Arguments may appear in process lists or shell history. Search results include local paths and full URLs.
 
-- `tag` prints a stable item ID. Use `untag ITEM_ID quotes` to remove an assignment. Items with no tags disappear from results.
+- `tag` prints a stable local item ID. Independent tags on the same URL, draft or app reference [appear together after sync](docs/sync.md#same-item-tagged-on-different-devices). Use `untag ITEM_ID quotes` to remove an assignment. Items with no tags disappear from results.
 - `find` prints one JSON object per matching item. It combines tags with AND and includes slash descendants. Add `--exact` to skip descendants. Run `tags` to see item counts.
 - `find quotes` shows saved references. For an unbound result press Enter in Super+Y and paste a local target, or run `heddly link ITEM_ID file /absolute/path`.
 - In **Ctrl+K → Manage tags**, duplicate names have short ID suffixes. Inspect each tag’s items before choosing **Ctrl+R** to rename or **Ctrl+M** to merge.

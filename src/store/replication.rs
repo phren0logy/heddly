@@ -424,14 +424,90 @@ mod tests {
         let second = b.tag("app", target, "", &["right".into()])?;
         round(&mut a, &mut b)?;
         round(&mut a, &mut b)?;
-        for (db, local, other) in [(&a, first, second), (&b, second, first)] {
+        for (db, local, other) in [(&mut a, first, second), (&mut b, second, first)] {
+            db.reindex()?;
             let hits = db.find(&[], false)?;
-            assert_eq!(hits.len(), 2);
-            let bound = hits.iter().find(|h| h.target.is_some()).unwrap();
-            assert_eq!(bound.id, local.to_string());
-            let remote = hits.iter().find(|h| h.id == other.to_string()).unwrap();
-            assert!(remote.target.is_none());
-            assert_eq!(remote.hint.as_deref(), Some(target));
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].id, local.to_string());
+            assert_eq!(hits[0].target.as_deref(), Some(target));
+            assert_eq!(hits[0].tags, ["left", "right"]);
+            assert!(db.bind_local(other, "app", "demo:another", "").is_err());
+            assert!(db.review_target(&other.to_string()).is_err());
+            assert!(db.untag(other, "left").is_err());
+            let filters = ["left".into(), "right".into()];
+            assert_eq!(
+                db.discover(&filters, true, 1, Some("app"))?[0].id,
+                local.to_string()
+            );
+            assert_eq!(db.find(&filters, true)?.len(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn three_writers_keep_unseen_additions_after_duplicate_removal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut a, mut b) = pair(dir.path())?;
+        let path = dir.path().join("c");
+        Library::create(&path)?;
+        let mut c = Library::open(&path)?;
+        c.bind_sync("test", "collection")?;
+        a.create_tag("pending")?;
+        round(&mut a, &mut b)?;
+        round(&mut a, &mut c)?;
+        let url = "https://example.test/path?case=A#one";
+        for (db, name) in [(&mut a, "one"), (&mut b, "two"), (&mut c, "three")] {
+            db.tag("url", url, "", &["pending".into(), name.into()])?;
+        }
+        round(&mut a, &mut b)?;
+        assert_eq!(
+            a.tags()?
+                .iter()
+                .find(|(name, _)| name == "pending")
+                .unwrap()
+                .1,
+            1
+        );
+        let edited = a.edit("url", url, "", &[], &["pending".into(), "two".into()])?;
+        assert_eq!(edited.tags, ["one"]);
+        round(&mut a, &mut b)?;
+        assert_eq!(b.selected("url", url, "")?, ["one"]);
+        round(&mut b, &mut c)?;
+        drop(c);
+        let mut c = Library::open(&path)?;
+        round(&mut c, &mut a)?;
+        for db in [&a, &b, &c] {
+            assert_eq!(db.selected("url", url, "")?, ["one", "pending", "three"]);
+            assert_eq!(db.find(&[], false)?.len(), 1);
+        }
+        a.untag(edited.item.unwrap(), "pending")?;
+        round(&mut a, &mut c)?;
+        round(&mut b, &mut c)?;
+        assert_eq!(b.selected("url", url, "")?, ["one", "three"]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_identical_portable_references_are_grouped() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut a, mut b) = pair(dir.path())?;
+        let draft = Uuid::new_v4();
+        let target = format!("default:{draft}");
+        for (db, name) in [(&mut a, "left"), (&mut b, "right")] {
+            db.tag("draft", &target, "", &[name.into()])?;
+            db.tag("file", "/same-path", "different-device", &[name.into()])?;
+        }
+        a.tag("url", "https://example.org/?id=A", "", &["left".into()])?;
+        b.tag("url", "https://example.org/?id=a", "", &["right".into()])?;
+        b.tag("draft", &format!("other:{draft}"), "", &["right".into()])?;
+        round(&mut a, &mut b)?;
+        for db in [&a, &b] {
+            assert_eq!(db.selected("draft", &target, "")?, ["left", "right"]);
+            let hits = db.find(&[], false)?;
+            for kind in ["draft", "url", "file"] {
+                assert_eq!(hits.iter().filter(|hit| hit.kind == kind).count(), 2);
+            }
+            assert_eq!(hits.iter().filter(|hit| hit.target.is_none()).count(), 1);
         }
         Ok(())
     }

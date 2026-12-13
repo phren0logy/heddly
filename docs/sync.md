@@ -25,7 +25,7 @@ Policy is local to each library in a sibling file ending in `.sync.json`. Back i
 
 ## Scope and transport
 
-[tailnet-sync](https://github.com/phren0logy/tailnet-sync) checks the local Tailscale daemon, the connected device, membership and policy during an exchange. Heddly uses the system Tailscale IPv4 address, the `tailscale` CLI and TCP 49373. Windows uses native directory notifications and Winsock events to wake the runner. Linux also binds sockets to the network interface. On macOS the transport can find the CLI inside the Tailscale app bundle. No router, Tailscale or firewall configuration is changed. The runner watches SQLite changes and policy replacements and retries discovery about once a minute. After a successful exchange, the device with the lower stable ID normally initiates the next idle check. The other retries if the last success is at least 90 seconds old. Startup, changes and manual exchanges bypass this delay. Each side needs connectivity at the same time, directly or via another replica that later forwards history.
+[tailnet-sync](https://github.com/phren0logy/tailnet-sync) checks the local Tailscale daemon, the connected device, membership and policy during an exchange. Heddly uses the system Tailscale IPv4 address, the `tailscale` CLI and TCP 49373. Windows uses native directory notifications and Winsock events to wake the runner. With tailnet-sync 0.1.5, Linux and macOS also bind sockets to the Tailscale interface. On macOS the transport can find the CLI inside the Tailscale app bundle. No router, Tailscale or firewall configuration is changed. The runner watches SQLite changes and policy replacements and retries discovery about once a minute. After a successful exchange, the device with the lower stable ID normally initiates the next idle check. The other retries if the last success is at least 90 seconds old. Startup, changes and manual exchanges bypass this delay. Each side needs connectivity at the same time, directly or via another replica that later forwards history.
 
 The network protocol is `heddly/2/default` for the standard library. The local sync scope is `heddly/1/default`. All peers must use the Heddly namespace. Custom libraries require an explicit matching collection UUID on each device, for example `heddly --db /path/to/library.db sync --collection UUID run --peer NODE_ID`. Use a fresh database and writer per device. Never copy an active SQLite database to create another writer. The collection UUID separates datasets and is not a password. Dashtext has independent policy, data and protocol.
 
@@ -41,6 +41,16 @@ Sync covers existing and new items by default. Tag names, aliases, merges, item 
 | File | Absolute path and, when available, a SHA-256 content fingerprint | A regular file at that exact path with matching bytes gets a local binding. The local filesystem identity protects subsequent opens. |
 
 The first exchange fingerprints readable files up to 64 MiB if their local identity still matches. Missing, changed, inaccessible or larger files may need manual linking. A later exchange retries unresolved fingerprint matches. Heddly does not search other directories. File bytes, draft bodies, review excerpts, suggestion models, provider credentials, device/inode numbers and recent-open history stay outside sync.
+
+### Same item tagged on different devices
+
+If you independently tag the same URL on two devices, a search after sync shows one result with both sets of tags. You can filter by tags from different devices together. Each device keeps the ID it already used for that target. Use the ID returned by the current device when editing. A previously unbound duplicate ID cannot be linked elsewhere once grouped.
+
+Heddly groups only the same kind and exact saved reference. That includes the complete URL, the library alias and draft UUID together, or an app namespace and external ID together. Query strings, fragments and case matter. A different manual binding stays separate. File records stay separate even when paths or fingerprints agree. Use [file repair](#repair-a-file) to inspect conflicting paths.
+
+The combined result is a local view of the original records. No remote IDs are rewritten. Removing a tag removes all its observed assignments across the group in one transaction. An unseen offline addition can still arrive later. [Duplicate tag names](#offline-edits) require a separate decision.
+
+Older clients can exchange the same history, but may still show separate results. Update each device for consistent search and removal behavior.
 
 ### Link a remote result
 

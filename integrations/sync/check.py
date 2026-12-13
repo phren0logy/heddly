@@ -110,6 +110,10 @@ with tempfile.TemporaryDirectory() as local:
         sample.write_text("Synthetic estimate")
         output(a + ["tag", "file", str(sample), "kitchen/quotes"])
         output(a + ["tag", "draft", draft, "kitchen/quotes"])
+        shared = "https://example.test/independent?case=A"
+        left = output(a + ["tag", "url", shared, "local-side"])
+        right = output(remote(*b, "tag", "url", shared, "peer-side"))
+        assert left != right
         if "--load" in sys.argv:
             seed = """import subprocess, sys
 for n in range(1024):
@@ -126,6 +130,14 @@ for n in range(1024):
         else:
             assert json.loads(output(now))["applied"] > 0
         assert json.loads(output(now))["applied"] == 0
+        for command, expected in [(a + ["find", "local-side"], left),
+                                  (remote(*b, "find", "peer-side"), right)]:
+            combined = json.loads(output(command))
+            assert combined["id"] == expected and combined["target"] == shared
+            assert combined["tags"] == ["local-side", "peer-side"]
+        output(a + ["untag", left, "peer-side"])
+        output(now)
+        assert json.loads(output(remote(*b, "find", "local-side")))["tags"] == ["local-side"]
         hit = json.loads(output(remote(*b, "find", "work")))
         assert hit["id"] == item and hit["target"] == "demo:first"
         # Real picker worker with a disposable Dashtext command on the peer.

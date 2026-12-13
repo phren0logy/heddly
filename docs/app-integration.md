@@ -78,7 +78,7 @@ For a disposable recording-shell test, read newline-delimited JSON from `/tmp/<t
 
 ## Choose an identity
 
-Always use the same kind and target for the same object across devices. Saved references travel with the assignment history. Send a reference, never a file's contents, draft body, selected text or credentials.
+Always use the same kind and target for the same object across devices. [Independent assignments to identical references](sync.md#same-item-tagged-on-different-devices) appear together, except for files. Heddly item IDs can differ by device. Resolve the local ID before review or removal and keep your own portable object ID. Saved references travel with the assignment history. Send a reference, never a file's contents, draft body, selected text or credentials.
 
 | kind | target | Identity rules |
 | --- | --- | --- |
