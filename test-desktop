@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Local desktop checks only. Run from any directory, with no installed pilot.
+set -euo pipefail
+cd "$(dirname "$0")"
+unset HEDDLY_DB HEDDLY_REVIEW_HELPER HEDDLY_TEST_HELPER DASHTEXT_BIN FLATPAK_ID PYTHONOPTIMIZE
+export CARGO_TARGET_DIR="$PWD/target" PYTHONDONTWRITEBYTECODE=1
+case "$(uname -s)" in
+    Darwin)
+        export TMPDIR=/private/tmp
+        bash integrations/macos/check.sh
+        ;;
+    Linux)
+        cargo build --locked
+        cargo build --release --locked
+        for check in check check-package check-repair; do
+            python3 "integrations/desktop/$check.py"
+        done
+        if [[ -d /usr/share/omarchy/shell ]]; then
+            for tool in jq sway wtype qs; do
+                command -v "$tool" >/dev/null || { echo "Missing Omarchy test dependency: $tool" >&2; exit 1; }
+            done
+            log=$(mktemp)
+            trap 'rm -f "$log"' EXIT
+            echo "Testing Super+Y and the picker in a private Sway session..."
+            if ! timeout 240 bash integrations/omarchy/check.sh >"$log" 2>&1; then
+                cat "$log" >&2
+                exit 1
+            fi
+            echo "PASS Omarchy overlay"
+        else
+            echo "SKIP Omarchy overlay (Omarchy shell not installed)"
+        fi
+        ;;
+    *) echo 'Use .\test-desktop.ps1 on Windows.' >&2; exit 2 ;;
+esac
+echo "PASS desktop checks on $(uname -s)"

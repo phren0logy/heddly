@@ -4,7 +4,7 @@
 
 1. **AI agent integration.** Use the [Heddly skill](../integrations/agents/heddly/SKILL.md) and [agent workflow](agent-workflow.md) to narrow mixed results, explain matches and hand off a proposal without exposing targets or writing tags. Verify ambiguous results, partial pages, cancellation and unavailable review.
 2. **Cross-platform sync and duplicates.** The pilot uses tailnet-sync 0.1.5. Three replicas now [combine exact portable references](sync.md#same-item-tagged-on-different-devices) while preserving local IDs. Keep file conflicts visible and test interruptions on real networks. A wrong open blocks rollout.
-3. **Native desktop testing.** Test shortcuts, Explorer and Finder actions, picker focus, cancellation, and upgrades and rollback on real desktops. Verify the Omarchy and Dashtext handoff, including a draft arriving after its tags.
+3. **Native desktop testing.** Run the [on-demand desktop tests](desktop-testing.md) for shortcut handling, Explorer and Finder handoffs, picker edits and Linux rollback. Check real shortcut conflicts, menu visibility and native upgrades separately. Verify the Omarchy and Dashtext handoff, including a draft arriving after its tags.
 
 Use the [project boundaries](product.md#who-owns-what) to route issues and the [acceptance scenarios](scenarios.md) to reproduce them with disposable data.
 
@@ -38,7 +38,7 @@ Mac and Linux have each initiated a successful two-device exchange. A disposable
 
 The [x64 CLI, native picker and Explorer action](../integrations/windows/README.md) use the shared Rust core. Native Windows tests covered file replacement, repair, Unicode search and sync notifications. Windows and Linux exchanged synthetic URLs and edits automatically. Each kept the other’s file unbound.
 
-Offscreen tests cover picking, cancellation and reversible Explorer registration. Next, test Ctrl+Alt+Y, the live Explorer menu, opening a document and Unicode clipboard paths on the desktop. Add private review handoff before advertising review capabilities. Keep startup and shell registration reversible.
+Offscreen tests cover hotkey notifications, unsaved edits, cancellation and reversible Explorer registration. Next, test Ctrl+Alt+Y, the live Explorer menu, opening a document and Unicode clipboard paths on the desktop. Add private review handoff before advertising review capabilities. Keep startup and shell registration reversible.
 
 ## Before public release
 

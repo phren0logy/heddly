@@ -467,17 +467,17 @@ extension Picker {
     func testPanel() throws {
         testing = true
         configurePanel()
-        func waitFor(_ state: () -> Bool) throws {
+        func waitFor(line: Int = #line, _ state: () -> Bool) throws {
             let end = Date().addingTimeInterval(5)
             while !state() {
-                guard Date() < end else { throw PilotError("Panel timeout: " + help.stringValue) }
+                guard Date() < end else { throw PilotError("Panel timeout at line \(line): " + help.stringValue) }
                 RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             }
         }
-        func key(_ code: Int, _ flags: NSEvent.ModifierFlags = []) {
+        func key(_ code: Int, _ flags: NSEvent.ModifierFlags = [], repeated: Bool = false) {
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                 timestamp: 0, windowNumber: panel.windowNumber, context: nil,
-                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code))!
+                characters: "", charactersIgnoringModifiers: "", isARepeat: repeated, keyCode: UInt16(code))!
             precondition(handle(event))
         }
         guard let folder = Worker.environment["PANEL_TEST_DIR"],
@@ -495,8 +495,14 @@ extension Picker {
                 try waitFor { editing && offered.count == 2 }
                 field.stringValue = "partial"
                 key(kVK_ANSI_1, .option)
+                key(kVK_ANSI_1, .option, repeated: true)
+                precondition(staged == ["first"])
                 key(kVK_ANSI_2, .option)
                 key(kVK_ANSI_1, .option)
+                let original = worker
+                show() // Option+Y while a review is open must preserve pending work.
+                key(kVK_Return, .command)
+                precondition(!busy && worker === original && editing)
                 precondition(field.stringValue == "partial" && staged == ["second"])
                 field.stringValue = ""
                 key(kVK_Return, .command)
@@ -504,9 +510,15 @@ extension Picker {
         } else {
             let board = NSPasteboard.withUniqueName()
             defer { board.releaseGlobally() }
-            let url = URL(fileURLWithPath: folder + "/a file.txt")
+            let url = URL(fileURLWithPath: folder + "/Café & 100% 範例.txt")
             board.writeObjects([url as NSURL])
             var error: NSString?
+            show()
+            field.stringValue = "unfinished search"
+            tagFile(board, userData: nil, error: &error)
+            precondition(error != nil && field.stringValue == "unfinished search")
+            field.stringValue = ""
+            error = nil
             tagFile(board, userData: nil, error: &error)
             if let error { throw PilotError(error as String) }
             try waitFor { editing && !rows.isEmpty }
@@ -517,7 +529,11 @@ extension Picker {
             precondition(tags.count == 1)
             tagFile(board, userData: nil, error: &error)
             precondition(error != nil && tags.count == 1)
-            key(kVK_Escape)
+            if CommandLine.arguments.contains("--test-save") {
+                key(kVK_Return, .command)
+            } else {
+                key(kVK_Escape)
+            }
         }
         try waitFor { worker == nil }
         try Data("ok".utf8).write(to: URL(fileURLWithPath: folder + "/passed"))

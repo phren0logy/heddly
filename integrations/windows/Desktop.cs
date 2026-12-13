@@ -10,7 +10,7 @@ using Forms = System.Windows.Forms;
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
 namespace Heddly {
-    sealed class Desktop : IDisposable {
+    sealed partial class Desktop : IDisposable {
         [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint key);
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
         const int Hotkey = 0x4844;
@@ -89,13 +89,17 @@ namespace Heddly {
             if (current == null) {
                 current = new Picker();
                 current.Window.Closed += (s,e) => current = null;
+#if !PANEL_TEST
                 current.Window.Show();
+#endif
                 if (tray != null && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HEDDLY_DB")))
                     current.Ready = StartSync;
                 current.Begin(request == null ? "browse" : request[0], request == null ? "" : request[1]);
             }
             if (current.Window.WindowState == WindowState.Minimized) current.Window.WindowState = WindowState.Normal;
+#if !PANEL_TEST
             current.Window.Activate();
+#endif
         }
 
         void StartSync() {

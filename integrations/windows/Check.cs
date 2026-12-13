@@ -2,9 +2,24 @@ using System;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Threading;
+using System.Windows.Interop;
 
 namespace Heddly {
+    sealed partial class Desktop {
+        // Drive the Win32 notification locally. Never register a system-wide key.
+        public Picker Shortcut() {
+            var message = new MSG { message = 0x312, wParam = new IntPtr(Hotkey) };
+            ComponentDispatcher.ThreadPreprocessMessage += HotkeyMessage;
+            try {
+                if (!ComponentDispatcher.RaiseThreadMessage(ref message) || current == null)
+                    throw new Exception("Hotkey did not open the picker");
+                return current;
+            } finally {
+                ComponentDispatcher.ThreadPreprocessMessage -= HotkeyMessage;
+            }
+        }
+    }
+
     sealed partial class Picker {
         static void Require(bool ok, string why) {
             if (!ok) throw new Exception(why);
@@ -16,20 +31,27 @@ namespace Heddly {
                 await Task.Delay(20);
             }
         }
-        async Task Exercise(string[] request) {
-            Begin(request[0],request[1]);
+        async Task Exercise(string[] request, Desktop desktop) {
             if (request[0] == "browse") {
                 await Until(() => results.Items.Count > 0);
                 query.Text = "unrelated";
                 query.Text = "ktch";
-                await Until(() => results.Items.Count == 1);
-                Require(((Row)results.SelectedItem).Detail.Contains("home/kitchen"),"Wrong result");
+                await Until(() => results.SelectedItem is Row &&
+                    ((Row)results.SelectedItem).Detail.Contains("home/kitchen"));
+                Require(desktop.Shortcut() == this && query.Text == "ktch", "Shortcut cleared search");
                 Handle(Key.Enter,ModifierKeys.Control,false);
                 await Until(() => editing && results.Items.Count > 0);
                 Require(tags.Contains("home/kitchen"),"Edit lost tags");
+                Handle(Key.Enter,ModifierKeys.None,true);
+                Require(tags.Contains("home/kitchen"),"Repeat toggled a tag");
                 Handle(Key.Enter,ModifierKeys.None,false);
+                Require(!tags.Contains("home/kitchen"),"Did not stage removal");
+                query.Text = "partial";
+                Require(desktop.Shortcut() == this && editing && query.Text == "partial" &&
+                        !tags.Contains("home/kitchen"),"Shortcut reset unsaved edit");
                 Handle(Key.Escape,ModifierKeys.None,false);
             } else {
+                Begin(request[0],request[1]);
                 await Until(() => editing && !busy);
                 Require(target.Text == request[1], "Wrong target " + target.Text);
                 query.Text = "home/kitchen";
@@ -46,7 +68,13 @@ namespace Heddly {
             var result = 1;
             Require(!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("HEDDLY_DB")), "Private database required");
             app.Dispatcher.BeginInvoke(new Action(async () => {
-                try { await new Picker().Exercise(request); result = 0; }
+                try {
+                    using (var desktop = new Desktop()) {
+                        var panel = request[0] == "browse" ? desktop.Shortcut() : new Picker();
+                        await panel.Exercise(request, desktop);
+                    }
+                    result = 0;
+                }
                 catch (Exception ex) { Console.Error.WriteLine(ex); }
                 app.Shutdown();
             }));

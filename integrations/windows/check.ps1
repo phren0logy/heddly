@@ -18,8 +18,20 @@ try {
     & $reg Install $panel $id
     $cmd = & $reg Check $panel $id
     if ($cmd -cne ('"'+$panel+'" --file "%1"')) { throw 'Unexpected Explorer command' }
-    & $panel --file $file
-    if ($LASTEXITCODE) { throw 'Explorer edit failed' }
+    # Use Explorer's actual quoted argument template, with no command shell.
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $panel
+    $start.UseShellExecute = $false
+    $start.Arguments = $cmd.Substring($panel.Length + 3).Replace('%1', $file)
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        if (!$process.WaitForExit(20000)) { $process.Kill(); throw 'Explorer edit timed out' }
+        if ($process.ExitCode) { throw 'Explorer edit failed' }
+    } finally { $process.Dispose() }
+    Add-Type -AssemblyName System.Drawing
+    $icon = [Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path 'target\release\HeddlyPicker.exe').Path)
+    if (!$icon) { throw 'Missing picker icon' }
+    $icon.Dispose()
     & $panel
     if ($LASTEXITCODE) { throw 'Browse and cancel failed' }
     $row = & $cli find home/kitchen | ConvertFrom-Json
@@ -43,7 +55,7 @@ try {
     } finally { $testKey.Dispose() }
     & $reg Remove $panel $id
     if ([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\HeddlyTest-$id")) { throw 'Removal failed' }
-    Write-Output 'PASS Windows panel, Escape, Explorer command, app dispatch and removal'
+    Write-Output 'PASS Windows hotkey notification, unsaved edit, Escape, Explorer command, icon, app dispatch and removal'
 } finally {
     $env:HEDDLY_DB = $old
     & $reg Remove $panel $id

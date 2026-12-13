@@ -6,6 +6,7 @@ bash integrations/macos/build.sh
 export PANEL_TEST_DIR
 PANEL_TEST_DIR=$(mktemp -d /private/tmp/heddly-panel.XXXXXXXX)
 trap 'rm -rf -- "$PANEL_TEST_DIR"' EXIT
+export XDG_CONFIG_HOME="$PANEL_TEST_DIR/config"
 export XDG_DATA_HOME="$PANEL_TEST_DIR/data"
 export HEDDLY_DB="$PANEL_TEST_DIR/test.db"
 app="$PANEL_TEST_DIR/Heddly.app"
@@ -17,11 +18,24 @@ MACOSX_DEPLOYMENT_TARGET=13.0 xcrun swiftc -D PANEL_TEST -parse-as-library -swif
 codesign --force --sign - "$app"
 "$cli" init
 "$cli" tag url https://example.org/seed first second
-touch "$PANEL_TEST_DIR/a file.txt"
+touch "$PANEL_TEST_DIR/Café & 100% 範例.txt"
+codesign --verify --deep --strict "$app"
+test -s "$app/Contents/Resources/Heddly.icns"
+test -s "$app/Contents/Resources/HeddlyTemplate.png"
+/usr/libexec/PlistBuddy -c 'Print :NSServices:0:NSMessage' "$app/Contents/Info.plist" | grep -qx tagFile
 "$gui"
 test -f "$PANEL_TEST_DIR/passed"
 rm "$PANEL_TEST_DIR/passed"
 test "$("$cli" find | wc -l)" -eq 1
+"$gui" --test-save
+test -f "$PANEL_TEST_DIR/passed"
+rm "$PANEL_TEST_DIR/passed"
+"$cli" find | python3 -c 'import json,os,sys
+rows=[json.loads(line) for line in sys.stdin]
+assert len(rows)==2
+file,=[r for r in rows if r["kind"]=="file"]
+assert os.path.samefile(file["target"],os.environ["PANEL_TEST_DIR"]+"/Café & 100% 範例.txt")
+assert file["status"]=="present" and len(file["tags"])==1'
 echo '{"suggestions":["first","second"],"prefill":["inbox"]}' |
     "$cli" summon app demo:panel --review
 wait_for_panel() {
@@ -43,6 +57,6 @@ wait_for_panel
 echo '{"context":{"text":"Synthetic document without a model"}}' |
     "$cli" summon app demo:offline --review
 wait_for_panel
-test "$("$cli" find | wc -l)" -eq 2
+test "$("$cli" find | wc -l)" -eq 3
 HEDDLY_DB="$PANEL_TEST_DIR/smoke.db" target/release/Heddly.app/Contents/MacOS/Heddly --smoke-test
 echo "Mac picker passed"

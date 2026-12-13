@@ -45,7 +45,11 @@ echo > "$D/.config/omarchy/shell.toml"
 cp -r /usr/share/omarchy/shell/{Ui,Commons,services} "$D/shell"
 cp -r integrations/omarchy/local.heddly "$D/shell/plugin"
 unset SWAYSOCK I3SOCK
-echo 'output * resolution 1280x800' > "$D/swayconfig"
+# The shortcut is registered only in the disposable compositor. Its child
+# inherits the library path at compositor startup, before the shell launches.
+export HEDDLY_DB="$D/disposable.db"
+export PATH="$PWD/integrations/desktop:$PATH"
+printf '%s\n' 'output * resolution 1280x800' 'bindsym Mod4+y exec env WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" heddly-desktop' > "$D/swayconfig"
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 sway -c "$D/swayconfig" >"$D/log" 2>&1 &
 swaypid=$!
 for n in {1..100}; do
@@ -56,7 +60,6 @@ for n in {1..100}; do
 done
 [[ -n ${WAYLAND_DISPLAY:-} ]] || { cat "$D/log"; exit 1; }
 # Only the headless compositor in our private runtime receives input.
-export HEDDLY_DB="$D/disposable.db"
 # The worker must use the caller's explicit database, even with another shell default.
 cat > "$D/dashtext" <<'FAKE'
 #!/bin/sh
@@ -167,8 +170,8 @@ PYLOCK
 expect '.pending.op=="save" and .opened'
 expect '.opened == false'
 heddly find travel | jq -e --arg f "$file" '.target==$f'
-# No-argument launcher is the Super+Y path.
-integrations/desktop/heddly-desktop
+# Go through the compositor binding and launcher, not just the picker API.
+wtype -M logo -s 80 -k y -s 80 -m logo
 expect '.mode=="items" and .rows[0].name=="Tax <b>2026.txt" and .pending==null'
 expect '.primaryKey=="Enter" and (.guide|contains("Ctrl+P") and contains("Ctrl+J") and contains("Ctrl+B"))'
 wtype -s 50 fnc -k Tab -s 300 -M ctrl -k Return -m ctrl -s 300 -k BackSpace -k Escape -s 300 -k Return -s 350 -k Escape -k Escape &

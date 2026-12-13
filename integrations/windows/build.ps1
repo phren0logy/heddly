@@ -2,7 +2,7 @@ param([switch]$Test)
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..\..')
 try {
-    cargo build --locked --release
+    cargo build --locked --release --target-dir target
     if ($LASTEXITCODE) { throw 'Rust build failed' }
     $fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
     $csc = Join-Path $fx 'csc.exe'
