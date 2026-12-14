@@ -295,6 +295,8 @@ fn warm_request(dir: &Path, path: &Path, request: &Value) -> Result<Vec<usize>> 
     // Serialize starts and fail fast when another client is encoding.
     let guard = fs::OpenOptions::new()
         .create(true)
+        // Windows can only lock a handle opened for reading or writing.
+        .read(true)
         .append(true)
         .open(dir.join("client.lock"))?;
     guard.try_lock()?;
@@ -345,6 +347,8 @@ pub fn encode(dir: &Path, server: bool, request: &Value) -> Result<Vec<usize>> {
     // On demand: load, answer and release in this process.
     let lock = fs::OpenOptions::new()
         .create(true)
+        // Windows can only lock a handle opened for reading or writing.
+        .read(true)
         .append(true)
         .open(dir.join("inference.lock"))?;
     lock.try_lock()?;
@@ -363,6 +367,8 @@ fn encode_server(dir: &Path, request: &Value) -> Result<Vec<usize>> {
     // One provider request at a time per user, like the local model.
     let lock = fs::OpenOptions::new()
         .create(true)
+        // Windows can only lock a handle opened for reading or writing.
+        .read(true)
         .append(true)
         .open(dir.join("inference.lock"))?;
     lock.try_lock()?;
@@ -393,6 +399,8 @@ pub fn worker(path: &Path) -> Result<()> {
     let dir = std::env::current_dir()?;
     let lock = fs::OpenOptions::new()
         .create(true)
+        // Windows can only lock a handle opened for reading or writing.
+        .read(true)
         .append(true)
         .open(dir.join("inference.lock"))?;
     lock.try_lock()?;

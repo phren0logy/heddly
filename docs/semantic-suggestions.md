@@ -4,7 +4,7 @@ The optional model recommends existing tags by meaning. Fuzzy lookup and prefix 
 
 ## Install and test
 
-The local model runs inside Heddly on Linux (x86-64 and ARM64), Apple silicon Macs and 64-bit Windows. No Python is needed. On Windows, every memory mode currently runs on demand: each request loads the model and releases it when done, and `heddly semantic warmup` reports that there is nothing to warm. In the Windows picker, press Ctrl+J to find a related tag. Heddly loads Microsoft's official ONNX Runtime 1.31.0 library only when it runs the model. Ordinary searches never load it.
+The local model runs inside Heddly on Linux (x86-64 and ARM64), Apple silicon Macs and 64-bit Windows. No Python is needed. On Windows, every memory mode currently runs on demand: each request loads the model and releases it when done, and `heddly semantic warmup` reports that there is nothing to warm. In the Windows picker, press Ctrl+J to find a related tag. On a desktop PC, each Windows request took about 1.8–2.1 seconds, mostly loading the model. Its development-set results matched Linux. Heddly loads Microsoft's official ONNX Runtime 1.31.0 library only when it runs the model. Ordinary searches never load it.
 
 `heddly semantic install` needs curl and tar. It installs into the `semantic` folder beside the library: `~/.local/share/heddly/semantic` on Linux, `~/Library/Application Support/Heddly/semantic` on macOS and `%LOCALAPPDATA%\Heddly\semantic` on Windows. On Windows it uses the `curl.exe` and `tar.exe` built into Windows. `XDG_DATA_HOME` overrides all three. The installer:
 
