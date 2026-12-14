@@ -1,0 +1,7 @@
+# Keep LF everywhere. Some tests read docs byte for byte, and Windows
+# checkouts with core.autocrlf=true would otherwise convert them.
+* text=auto eol=lf
+*.ps1 text eol=lf
+*.ico binary
+*.icns binary
+*.png binary

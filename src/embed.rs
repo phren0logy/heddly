@@ -33,6 +33,7 @@ pub struct Request {
     #[serde(default)]
     pub library: String,
     #[serde(default)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub idle: Option<u32>,
 }
 
@@ -156,6 +157,7 @@ impl Model {
     }
 
     /// Release the weights and keep the verified tokenizer and runtime.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn release(&mut self) {
         self.session = None;
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -168,6 +170,7 @@ impl Model {
         }
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn loaded(&self) -> bool {
         self.session.is_some()
     }
