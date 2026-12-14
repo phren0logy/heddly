@@ -93,3 +93,5 @@ Run `cargo test --locked` for replay, interrupted acknowledgments, rollback, pol
 After `cargo build --release --locked`, run `python3 integrations/sync/check.py HOST` with a trusted SSH host on the same tailnet and a compatible Linux ABI. The harness copies the test binary to a private temporary directory, uses fresh libraries and one random collection, restricts the runner to the named peer and removes the fixtures on exit. It uses port 49375 on both machines and a synthetic Dashtext command to check project availability before and after a draft arrives. It verifies both success receipts and restores an isolated backup with sync disabled. It does not use either installed library.
 
 Append `--load` to seed 1,024 additional synthetic references on the remote machine and time picker searches during the first exchange. The measurements cover the local worker and exclude rendering.
+
+Run the [two-machine project test](scenarios.md#two-machine-project-test) to exercise the real Dashtext editor, shared picker and Heddly sync with disposable data. It also checks delayed draft arrival, opening the right draft when titles match, and recovery from Trash.

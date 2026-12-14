@@ -37,3 +37,5 @@ rm -i "$actions/heddly-action" "$actions/heddly-add.action.json" \
 Run `cargo build --locked`, then `PATH="$PWD/target/debug:$PATH" python3 integrations/dashtext/check.py`. This simulates the rendered action inputs with an isolated database and a fake terminal launcher. Check each action definition separately with `dashtext actions check FILE`.
 
 For project preview, run `cargo build --release --locked` and `python3 integrations/dashtext/check-preview.py` with the Dashtext CLI on PATH. The check creates a synthetic draft with a native tag in a private home, runs the Heddly picker worker, checks the title and project assignment, and verifies that Dashtext's list is unchanged. No editor window opens. Without a reachable Dashtext CLI the preview shows draft references as unavailable and still supports files and web links.
+
+Run the [two-machine project test](../../docs/scenarios.md#two-machine-project-test) to exercise the real Dashtext editor, shared picker and Heddly sync with disposable data. It also checks delayed draft arrival, opening the right draft when titles match, and recovery from Trash.

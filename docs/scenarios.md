@@ -12,6 +12,26 @@ Alex saves a contractor's quote on A, tags a supplier page on B and writes a que
 4. **Privacy.** Inspect the decoded outbound payload in a controlled test. Expect the original path and complete synthetic URL. Check that file contents, a draft title, a local path override and a search phrase are absent. Repeat after reconnect and recovery.
 5. **Isolation.** Disable Heddly or remove an adapter. Files and native app tags remain usable. Starting the tag picker must never start indexing the entire home directory.
 
+## Two-machine project test
+
+Run this on demand from the checkout on an Omarchy machine. Replace `HOST` with a trusted Linux SSH host on the same Tailscale account. Both machines need Python 3, Tailscale and permission to run the same Linux binaries. The peer needs `timeout` and must accept TCP 49375 from this machine. Use noninteractive SSH. Run one sync test at a time.
+
+```sh
+cargo build --release --locked
+python3 integrations/sync/project.py HOST
+```
+
+The initiating machine needs native Dashtext on PATH, the Omarchy shell, Quickshell, Sway, swaymsg, wtype and groff. The script copies the two application binaries and a test script into a private temporary directory on the peer. It creates fresh profiles and removes the test directories on exit. The editor and picker run inside a headless Sway session with their own keyboard.
+
+- Open the shared picker from Dashtext with Ctrl+Alt+Shift+T. Cancel once, then save the renovation tag. Check that Dashtext's own tags stay unchanged.
+- Sync Heddly over Tailscale using a random test collection. The peer must keep the PDF unbound and the missing draft unavailable even with an identical title in its library.
+- Deliver the draft separately using Dashtext backup and restore into a fresh profile. Verify that a title edit preserves the binding. Make independent tag edits, reconnect and check that repeating the exchange applies zero changes.
+- Focus a different draft with the same title. Open the project and verify that only the intended draft enters Trash and that restoring it brings back the same assignments. The test records PDF and URL launch destinations without starting a viewer or browser.
+
+Dashtext sync stays disabled. This exercises delayed delivery without connecting a test library to everyday Dashtext peers. It does not test Dashtext's network transport or the desktop's global shortcut registration.
+
+Append `--model` to exercise the installed local 0.6B model on demand. The test expects the renovation tag for a fictional cabinet replacement and no suggestions for cello practice. It checks cancellation and explicit acceptance with Alt+1. No model download or external provider is needed.
+
 ## Evidence required for a decision
 
 For each run record the candidate version, hardware, operating system, dataset, peer graph, network conditions, trial count and failures. Measure both cold and warm behavior. Count a wrong open, hidden lost edit, privacy leak or divergent final view as a failed run regardless of speed.

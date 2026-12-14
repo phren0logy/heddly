@@ -4,13 +4,13 @@
 
 1. **AI agent integration.** Use the [Heddly skill](../integrations/agents/heddly/SKILL.md) and [agent workflow](agent-workflow.md) to narrow mixed results, explain matches and hand off a proposal without exposing targets or writing tags. Verify ambiguous results, partial pages, cancellation and unavailable review.
 2. **Cross-platform sync and duplicates.** The pilot uses tailnet-sync 0.1.5. Three replicas now [combine exact portable references](sync.md#same-item-tagged-on-different-devices) while preserving local IDs. Keep file conflicts visible and test interruptions on real networks. A wrong open blocks rollout.
-3. **Native desktop testing.** Run the [on-demand desktop tests](desktop-testing.md) for shortcut handling, Explorer and Finder handoffs, picker edits and [staged cross-platform rollback](desktop-testing.md#3-exercise-real-desktop-behavior). The Mac regression test now covers ten reopen cycles. Keep [private rehearsals](desktop-testing.md#2-make-live-runs-safe-and-repeatable) separate from remaining interactive checks for actual shortcut ownership, menus and desktop focus. Verify the Omarchy and Dashtext handoff, including a draft arriving after its tags.
+3. **Native desktop testing.** Run the [on-demand desktop tests](desktop-testing.md) for shortcut handling, Explorer and Finder handoffs, picker edits and [staged cross-platform rollback](desktop-testing.md#3-exercise-real-desktop-behavior). The Mac regression test now covers ten reopen cycles. Keep [private rehearsals](desktop-testing.md#2-make-live-runs-safe-and-repeatable) separate from remaining interactive checks for actual shortcut ownership, menus and desktop focus. The [two-machine project test](scenarios.md#two-machine-project-test) covers the Omarchy and Dashtext handoff, delayed draft arrival, same-title drafts and recovery from Trash.
 
 Use the [project boundaries](product.md#who-owns-what) to route issues and the [acceptance scenarios](scenarios.md) to reproduce them with disposable data.
 
 Use pilot results to decide what needs work next. Keep the current CPU model and optional external server. No additional inference backend, vector database or sync service is planned.
 
-[Project preview](../integrations/omarchy/README.md#project-preview) is ready for pilot testing. Try a project with local files, web links and a draft that arrives after its tags. Check cancellation, partial failures and selection across pages.
+[Project preview](../integrations/omarchy/README.md#project-preview) is ready for pilot testing. Next, check partial launch failures and selection across pages.
 
 The [cross-app basket](../integrations/omarchy/README.md#basket) is ready for isolated testing. Collect a file, a URL and a draft, cancel once, then retry with a changed file. Verify that a failed batch leaves every assignment intact.
 
