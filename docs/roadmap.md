@@ -38,6 +38,8 @@ Mac and Linux have each initiated a successful two-device exchange. A disposable
 
 The [x64 CLI, native picker and Explorer action](../integrations/windows/README.md) use the shared Rust core. Native Windows tests covered file replacement, repair, Unicode search and sync notifications. Windows and Linux exchanged synthetic URLs and edits automatically. Each kept the other’s file unbound.
 
+The [local model](semantic-suggestions.md) now runs on Windows, and Ctrl+J finds related tags in the picker. Each request loads and releases the model, so it takes about two seconds. Decide whether a warm mode is worth its memory before adding one.
+
 Offscreen tests cover hotkey notifications, unsaved edits, cancellation and reversible Explorer registration. Next, test Ctrl+Alt+Y, the live Explorer menu, opening a document and Unicode clipboard paths on the desktop. Add private review handoff before advertising review capabilities. Keep startup and shell registration reversible.
 
 ## Before public release
