@@ -2,7 +2,7 @@
 
 Open **Heddly** from Start or run `HeddlyPicker.exe`. The app stays in the notification area until you choose **Quit Heddly**. Use **Ctrl+Alt+Y** to bring it back. If another app owns that shortcut, click the tray icon. Heddly does not start at sign-in.
 
-Type to search. Use **Tab** to filter by a suggested tag and **Backspace** in an empty field to remove a filter. Use the arrows to select a result. **Enter** opens it and **Ctrl+Enter** edits its tags. In the editor, **Enter** toggles a tag. Clear any remaining search text and press **Ctrl+Enter** to save. **Esc** discards unsaved changes.
+Type to search. Press **Ctrl+J** to find an existing tag related by meaning, if the [local model](../../docs/semantic-suggestions.md) is on. Use **Tab** to filter by a suggested tag and **Backspace** in an empty field to remove a filter. Use the arrows to select a result. **Enter** opens it and **Ctrl+Enter** edits its tags. In the editor, **Enter** toggles a tag. Clear any remaining search text and press **Ctrl+Enter** to save. **Esc** discards unsaved changes.
 
 For one local file, right-click in Explorer and choose **Tag in Heddly**. On Windows 11 it may be under **Show more options**. This panel closes after editing and does not start the tray app or sync.
 

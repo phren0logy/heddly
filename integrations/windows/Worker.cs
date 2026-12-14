@@ -25,6 +25,24 @@ namespace Heddly {
             return Process.Start(info);
         }
 
+        // One recommend request in its own process. Never through the ordered editor stream.
+        public static Json Recommend(string text) {
+            var json = new JavaScriptSerializer();
+            using (var child = Start("api")) {
+                using (var input = new StreamWriter(child.StandardInput.BaseStream, Utf8))
+                    input.Write(json.Serialize(new { version = 2, op = "recommend", query = text, limit = 1 }));
+                var output = child.StandardOutput.ReadToEndAsync();
+                if (!output.Wait(30000)) {
+                    try { child.Kill(); } catch (InvalidOperationException) {}
+                    throw new TimeoutException("Finding a related tag took too long.");
+                }
+                child.WaitForExit();
+                var reply = (Json)json.DeserializeObject(output.Result);
+                if (reply.ContainsKey("error")) throw new InvalidOperationException((string)reply["error"]);
+                return reply;
+            }
+        }
+
         public Worker() {
             child = Start("desktop");
             input = new StreamWriter(child.StandardInput.BaseStream, Utf8) { NewLine = "\n", AutoFlush = true };

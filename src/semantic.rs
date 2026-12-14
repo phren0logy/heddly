@@ -138,8 +138,6 @@ pub fn set_memory(dir: &Path, next: Memory) -> Result<()> {
 }
 
 pub fn select(dir: &Path, name: &str) -> Result<()> {
-    #[cfg(windows)]
-    ensure!(name == "off", "Local models unavailable on Windows");
     if name != "off" {
         model(dir, name)?;
     }
@@ -177,9 +175,14 @@ pub fn configure(choice: Option<String>, onnx: Option<PathBuf>) -> Result<()> {
         }
         Some("warmup") => {
             ensure!(profile(&dir) == "lightweight", "enable lightweight first");
-            warmup(&dir, memory(&dir)?)?;
-            println!("ready");
-            return Ok(());
+            #[cfg(windows)]
+            anyhow::bail!("Windows runs the model on demand. Nothing to warm.");
+            #[cfg(unix)]
+            {
+                warmup(&dir, memory(&dir)?)?;
+                println!("ready");
+                return Ok(());
+            }
         }
         Some(name) => select(&dir, name)?,
         None => (),
@@ -369,9 +372,10 @@ fn encode_server(dir: &Path, request: &Value) -> Result<Vec<usize>> {
 #[cfg(windows)]
 pub fn stop_warm(_: &Path) {}
 
+// Windows runs the local model on demand in every memory mode for now.
 #[cfg(windows)]
 fn warmup(_: &Path, _: Memory) -> Result<()> {
-    anyhow::bail!("Background embeddings unavailable on Windows")
+    Ok(())
 }
 
 /// Hold the local model for later requests on a private socket. The first
@@ -493,8 +497,18 @@ pub fn install(dir: &Path, onnx: Option<&Path>) -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(&folder)?;
+    // Use Windows' own curl and tar. A tar earlier on PATH may not read zip files.
+    let tool = |name: &str| -> PathBuf {
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            return PathBuf::from(root)
+                .join("System32")
+                .join(format!("{name}.exe"));
+        }
+        PathBuf::from(name)
+    };
     let fetch = |url: &str, dest: &Path| -> Result<()> {
-        let ok = std::process::Command::new("curl")
+        let ok = std::process::Command::new(tool("curl"))
             .args(["-fsSL", "--retry", "3", "--proto", "=https", "-o"])
             .arg(dest)
             .arg(url)
@@ -546,14 +560,15 @@ pub fn install(dir: &Path, onnx: Option<&Path>) -> Result<()> {
     if !folder.join(file).is_file() || fs::read_to_string(&marker).ok().as_deref() != Some(expected)
     {
         let scratch = tempfile::tempdir_in(dir)?;
-        let archive = scratch.path().join("runtime.tgz");
+        let archive = scratch.path().join("runtime.archive");
         fetch(url, &archive)?;
         ensure!(
             crate::embed::digest(&archive)? == expected,
             "checksum mismatch for ONNX Runtime"
         );
-        let ok = std::process::Command::new("tar")
-            .arg("-xzf")
+        // tar detects gzip or zip by itself.
+        let ok = std::process::Command::new(tool("tar"))
+            .arg("-xf")
             .arg(&archive)
             .arg("-C")
             .arg(scratch.path())

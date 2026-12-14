@@ -29,7 +29,7 @@ namespace Heddly {
         readonly TextBlock heading, target, hint, help, status;
         readonly Button file, edit, primary;
         readonly List<string> tags = new List<string>();
-        bool editing, busy, closed, resetting;
+        bool editing, busy, closed, resetting, looking;
         int revision;
         string suggestion;
 
@@ -66,7 +66,7 @@ namespace Heddly {
                 if (dialog.ShowDialog(Window) == true) Begin("file", dialog.FileName);
             };
             AutomationProperties.SetName(query, hint.Text);
-            help.Text = "↑ ↓ Select    Enter Open    Ctrl+Enter Edit    Esc Close";
+            help.Text = "↑ ↓ Select    Enter Open    Ctrl+Enter Edit    Ctrl+J Related tag    Esc Close";
         }
 
         public void Begin(string kind, string value) {
@@ -151,8 +151,10 @@ namespace Heddly {
         }
 
         bool Handle(Key key, ModifierKeys mods, bool repeat) {
-            if (mods != ModifierKeys.None && !(key == Key.Enter && mods == ModifierKeys.Control)) return false;
+            bool related = key == Key.J && mods == ModifierKeys.Control;
+            if (mods != ModifierKeys.None && !(key == Key.Enter && mods == ModifierKeys.Control) && !related) return false;
             if (busy) return true;
+            if (related) { if (!editing) Lookup(); return true; }
             if (key == Key.Escape) { Window.Close(); return true; }
             if (key == Key.Up || key == Key.Down) { Select(results.SelectedIndex + (key == Key.Up ? -1 : 1)); return true; }
             if (key == Key.Enter) { if (!repeat) Activate(mods == ModifierKeys.Control); return true; }
@@ -167,6 +169,31 @@ namespace Heddly {
                 return true;
             }
             return false;
+        }
+
+        // Ask the local model for a tag related by meaning. A separate process,
+        // so a slow lookup never delays fuzzy results.
+        async void Lookup() {
+            var text = query.Text.Trim();
+            if (looking || text.Length == 0) return;
+            if (System.Text.Encoding.UTF8.GetByteCount(text) > 512) { status.Text = "Shorten the search to find a related tag."; return; }
+            looking = true;
+            int current = revision;
+            status.Text = "Finding a related tag…";
+            try {
+                var reply = await Task.Run(() => Worker.Recommend(text));
+                if (closed || current != revision) return;
+                object available;
+                if (!reply.TryGetValue("available", out available) || !(available is bool) || !(bool)available) {
+                    status.Text = "Related tags are unavailable. Turn on the local model with heddly semantic lightweight.";
+                    return;
+                }
+                var related = Strings(reply, "suggestions").FirstOrDefault();
+                if (related == null) { status.Text = "No related tag found."; return; }
+                suggestion = related;
+                status.Text = "Related: " + related + "    Tab to filter by " + related;
+            } catch (Exception ex) { if (current == revision) status.Text = ex.Message; }
+            finally { looking = false; }
         }
 
         void Activate(bool alternate) {
