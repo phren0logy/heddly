@@ -799,7 +799,8 @@ Item {
             options = ["testServer",server.roles ? "disableRoles" : "enableRoles",
                 server.keyring ? "disableKey" : "enableKey","searchOnly","shareDocuments"]
         } else {
-            options = ["off","lightweight","server","memory"]
+            options = ["off","lightweight","server"]
+            if (preferences.profile !== "server") options.push("memory")
             if (typeof preferences.sync_enabled === "boolean") options.push(preferences.sync_enabled ? "disableSync" : "enableSync")
             options.push("missing")
             if (preferences.can_toggle) options.push(preferences.keypad ? "disableKeypad" : "enableKeypad")

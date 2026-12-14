@@ -30,7 +30,7 @@ The initiating machine needs native Dashtext on PATH, the Omarchy shell, Quicksh
 
 Dashtext sync stays disabled. This exercises delayed delivery without connecting a test library to everyday Dashtext peers. It does not test Dashtext's network transport or the desktop's global shortcut registration.
 
-Append `--model` to exercise the installed local 0.6B model on demand. The test expects the renovation tag for a fictional cabinet replacement and no suggestions for cello practice. It checks cancellation and explicit acceptance with Alt+1. No model download or external provider is needed.
+Append `--model` to exercise the installed local 0.6B model in the default Balanced mode. The test reports time from the shortcut to picker focus and to suggestions, then checks that the second review reuses the same model worker. The test expects the renovation tag for a fictional cabinet replacement and no suggestions for cello practice. It checks cancellation and explicit acceptance with Alt+1. No model download or external provider is needed.
 
 ## Evidence required for a decision
 

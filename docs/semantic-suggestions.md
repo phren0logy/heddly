@@ -21,7 +21,9 @@ Run `heddly semantic off` to disable future requests. The profile applies to eve
 
 **Super+Y → Ctrl+K → Settings** selects a provider across all libraries. The shared picker opens before recommendations finish. Keep typing, save without waiting, or press Esc. The picker leaves unfinished text alone and never stages a result automatically.
 
-Select **0.6B memory use** in suggestion settings. The checkmark shows your current choice. The preference applies to the lightweight model across this user's libraries. Server memory is managed by the server.
+Select **0.6B memory use** in suggestion settings. The checkmark shows your current choice. The preference applies to the lightweight model across this user's libraries. For a longer tagging session, choose **Balanced**, enter `300` for five minutes and press Enter. Choose **Always ready** to keep the local model loaded throughout the session.
+
+Enabling an embedding server unloads the local model and hides the memory controls. The saved local preference applies again when you switch back. Testing a connection alone leaves your provider unchanged. If the server goes offline, manual tagging stays available and Heddly never starts the local model as a fallback.
 
 | Mode | When it loads | When it unloads |
 | --- | --- | --- |
@@ -29,7 +31,7 @@ Select **0.6B memory use** in suggestion settings. The checkmark shows your curr
 | Balanced (default) | First request or manual warmup | After 60 idle seconds by default. Enter 1–3600 seconds. Each request resets the timer. |
 | Always ready | On selection and when the Omarchy picker loads at login | When you switch mode, change provider, disable suggestions or end the session |
 
-The 0.6B installation uses about 3.3 GiB on disk. Keeping it loaded uses about 1.5 GiB of memory on the XPS. The first request imports the inference libraries and loads the model. On a five-tag synthetic library, one XPS run measured 3.20 seconds cold and a median of 56 ms over ten warm requests. Machine load, input length and vocabulary affect this. The encoder has a 90-second deadline. Large vocabularies may need several requests to finish indexing, as completed batches are cached.
+The 0.6B installation uses about 3.3 GiB on disk. Keeping it loaded uses about 1.5 GiB of memory on the XPS. The first request imports the inference libraries and loads the model. In one isolated XPS test from the Dashtext shortcut, the picker accepted input after 160 ms and showed suggestions after 2.79 seconds. The second review reused the model and showed suggestions after 178 ms. These measurements include keyboard dispatch and polling for the picker state. Machine load, input length and vocabulary affect this. The encoder has a 90-second deadline. Large vocabularies may need several requests to finish indexing, as completed batches are cached.
 
 Reuse requires a private Linux `XDG_RUNTIME_DIR`. The model worker accepts requests on a private Unix socket. To load the selected model before a tagging session, use `heddly semantic warmup`. This reads no library or document. The Omarchy overlay calls `heddly semantic login` automatically. On another desktop you can run that command at login. It exits without loading a model unless both lightweight and Always ready are selected. No additional startup service is installed.
 

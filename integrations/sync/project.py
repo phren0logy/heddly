@@ -110,9 +110,14 @@ def editor(root, env, draft, model):
         stack.enter_context(process(env, "dashtext", "open", draft))
         wait(active, "Dashtext editor")
         time.sleep(.6)
+        worker = None
         for save in (False, True):
+            assert active() and not state()["opened"] and sway.poll() is None and socket.is_socket()
             start = time.monotonic()
-            press("-M", "ctrl", "-M", "alt", "-M", "shift", "-k", "t", "-m", "shift", "-m", "alt", "-m", "ctrl")
+            run("wtype", "-M", "ctrl", "-M", "alt", "-M", "shift", "-k", "t",
+                "-m", "shift", "-m", "alt", "-m", "ctrl", env=env, timeout=8)
+            wait(lambda: state()["focus"], "picker focus")
+            focused_at = time.monotonic()
             def ready():
                 s = state()
                 return s["review"] and s["focus"] and not s["loading"] and not s["pending"] and s["rows"]
@@ -121,7 +126,14 @@ def editor(root, env, draft, model):
             assert not s["tags"] and not s["staged"] and not assigned()
             if model:
                 assert s["offered"] == [TAG], s["offered"]
-                print(f"Review ready after {time.monotonic()-start:.2f}s including keyboard input", flush=True)
+                elapsed = time.monotonic() - start
+                sock, = root.glob("heddly-*.sock")
+                if save:
+                    assert sock.stat().st_ino == worker, "model worker restarted"
+                worker = sock.stat().st_ino
+                label = "warm" if save else "cold"
+                print(f"{label} from shortcut: focus {(focused_at-start)*1000:.0f} ms, "
+                      f"suggestions {elapsed*1000:.0f} ms", flush=True)
                 press("-M", "alt", "-k", "1", "-m", "alt", picker=True)
                 wait(lambda: state()["staged"] == [TAG], "staging")
             else:
@@ -219,10 +231,7 @@ def project(root, peer, ssh, model):
         private.mkdir(parents=True)
         for part in ("venv", "lightweight"):
             (private / part).symlink_to(source / part)
-        run("heddly", "settings", env=env, data=b'{"op":"memory","memory":{"mode":"on_demand"}}')
         run("heddly", "semantic", "lightweight", env=env)
-        control = api(env, "recommend", context={"text":"Practice Bach cello suites before the recital"})
-        assert control["available"] and control["suggestions"] == [], control
     local_id = json.loads(run("tailscale", "status", "--json"))["Self"]["ID"]
     remote_id = json.loads(remote("tailscale", "status", "--json"))["Self"]["ID"]
     assert local_id and remote_id and local_id != remote_id
@@ -234,6 +243,9 @@ def project(root, peer, ssh, model):
     quote.write_bytes(run("groff", "-Tpdf", data=b"Fictional contractor estimate: 1234\n"))
     assert quote.read_bytes().startswith(b"%PDF-")
     with editor(root, env, draft, model) as (press, inbox):
+        if model:
+            control = api(env, "recommend", context={"text":"Practice Bach cello suites before the recital"})
+            assert control["available"] and control["suggestions"] == [], control
         run("heddly", "tag", "file", quote, "home/kitchen/quotes", env=env)
         remote("heddly", "tag", "url", URL, "home/kitchen/suppliers")
         assert all(sync())
@@ -327,7 +339,11 @@ def main():
         peer = run(*ssh, "mktemp -d /tmp/heddly-project-XXXXXXXX").decode().strip()
         assert re.fullmatch(r"/tmp/heddly-project-[a-zA-Z0-9]{8}", peer)
         try:
-            project(Path(folder), Path(peer), ssh, args.model)
+            try:
+                project(Path(folder), Path(peer), ssh, args.model)
+            finally:
+                if args.model and (Path(folder) / "bin/heddly").exists():
+                    run("heddly", "semantic", "off", env=profile(Path(folder)))
         finally:
             run(*ssh, "rm -rf -- " + shlex.quote(peer))
 

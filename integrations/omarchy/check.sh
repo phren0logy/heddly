@@ -385,7 +385,7 @@ wtype -s 80 -k Return
 expect '.message|contains("test passed")'
 test "$(heddly semantic)" = off
 wtype -s 80 -k Down -k Down -k Down -k Down -k Return
-expect '.mode=="settings" and (.rows|any(.active and .action=="server"))'
+expect '.mode=="settings" and (.rows|any(.active and .action=="server")) and (.rows|all(.action!="memory"))'
 wtype -s 80 -k Escape -s 100 -k Escape -s 100 -k Escape
 expect '.opened==false'
 heddly summon app demo:async --review <<<'{"context":{"text":"slow sample"},"prefill":["draft"]}'

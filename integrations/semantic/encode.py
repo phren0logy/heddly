@@ -121,8 +121,10 @@ if __name__ == "__main__":
     model.tokenizer = AutoTokenizer.from_pretrained(str(folder), local_files_only=True, trust_remote_code=True)
     result = rank(request)
     if not warm:
-        print(json.dumps(result))
-        sys.exit()
+        # Rust waits for this one-shot child to exit. The cache is already
+        # closed, so skip expensive interpreter and tensor library teardown.
+        print(json.dumps(result), flush=True)
+        os._exit(0)
     idle = request["idle"]
     del request
     # Only the first request can choose the model. Subsequent requests

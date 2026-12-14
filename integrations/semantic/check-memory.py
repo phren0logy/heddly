@@ -82,8 +82,32 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(62)
         assert next(home.glob("heddly-*.sock")).stat().st_ino == inode
         query()
+        print("Always ready preload and reuse passed", flush=True)
+
+        # Test a real provider switch while the local model is resident.
+        fixture = Path(__file__).with_name("check-server.py")
+        with subprocess.Popen([sys.executable, fixture, "--serve"], env=env,
+                              stdout=subprocess.PIPE, text=True) as server:
+            try:
+                config = dict(endpoint=server.stdout.readline().strip(), model="fixture",
+                              roles=True, documents=False)
+                settings(op="test", server=config)
+                assert loaded()
+                assert settings(op="enable", server=config, share_tags_and_queries=True) == dict(mode="always_ready")
+                assert not loaded()
+                run("semantic", "login")
+                run("semantic", "warmup", ok=False)
+                assert not loaded()
+                request = dict(version=2, op="recommend", query="car repair")
+                assert json.loads(run("api", request=request))["available"]
+            finally:
+                server.terminate()
+        assert not json.loads(run("api", request=request))["available"]
+        assert not loaded()
+        run("semantic", "lightweight")
+        assert loaded()
         choose("on_demand")
         assert not loaded()
-        print("Always ready preload, reuse and shutdown passed")
+        print("Server released the local model, skipped fallback and preserved local settings")
     finally:
         run("semantic", "off")
