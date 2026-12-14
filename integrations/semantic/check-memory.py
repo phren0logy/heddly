@@ -34,6 +34,20 @@ with tempfile.TemporaryDirectory() as tmp:
     def loaded():
         return any(home.glob("heddly-*.sock"))
 
+    def worker():
+        # Only inspect the child whose working directory is this private fixture.
+        for cwd in Path("/proc").glob("[0-9]*/cwd"):
+            try:
+                if cwd.readlink() == root:
+                    return cwd.parent
+            except OSError:
+                continue
+        raise AssertionError("No encoder in the private profile")
+
+    def memory(proc, mapped):
+        assert (".safetensors" in (proc/"maps").read_text()) == mapped
+        return int((proc/"status").read_text().split("VmRSS:")[1].split()[0]) // 1024
+
     def query():
         result = json.loads(run("api", request=dict(version=2, op="recommend", query="car repair")))
         assert result["available"] and result["suggestions"] == ["personal/vehicle/maintenance"]
@@ -56,14 +70,19 @@ with tempfile.TemporaryDirectory() as tmp:
         query()
         assert not loaded()
         print("On demand released after inference", flush=True)
-        choose("balanced", seconds=3)
+        choose("balanced", seconds=4)
         query()
-        assert loaded()
-        time.sleep(2)
-        query()
-        time.sleep(2)
-        assert loaded()
-        time.sleep(2)
+        proc = worker()
+        full = memory(proc, True)
+        for _ in range(3):
+            time.sleep(2)
+            idle = memory(proc, False)
+            start = time.monotonic()
+            query()
+            elapsed = (time.monotonic() - start) * 1000
+            memory(proc, True)
+            print(f"Balanced {full} MiB active, {idle} MiB idle, {elapsed:.0f} ms reload + query", flush=True)
+        time.sleep(5)
         assert not loaded()
         print("Balanced timer reset and idle shutdown passed", flush=True)
         choose("always_ready")
@@ -82,6 +101,8 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(62)
         assert next(home.glob("heddly-*.sock")).stat().st_ino == inode
         query()
+        time.sleep(2)
+        memory(worker(), True)
         print("Always ready preload and reuse passed", flush=True)
 
         # Test a real provider switch while the local model is resident.

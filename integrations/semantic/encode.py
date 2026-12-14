@@ -1,14 +1,17 @@
 """Private Perplexity 0.6B CPU encoder. Only numeric positions leave this process."""
 import ctypes
 import fcntl
+import gc
 import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import sqlite3
 import socket
 import sys
+import time
 
 
 def unit(raw):
@@ -118,7 +121,9 @@ if __name__ == "__main__":
 
     torch.set_num_threads(min(4, os.cpu_count() or 1))
     model = AutoModel.from_pretrained(str(folder), local_files_only=True, trust_remote_code=True).eval()
-    model.tokenizer = AutoTokenizer.from_pretrained(str(folder), local_files_only=True, trust_remote_code=True)
+    model_class = type(model)
+    tokenizer = AutoTokenizer.from_pretrained(str(folder), local_files_only=True, trust_remote_code=True)
+    model.tokenizer = tokenizer
     result = rank(request)
     if not warm:
         # Rust waits for this one-shot child to exit. The cache is already
@@ -141,8 +146,23 @@ if __name__ == "__main__":
             fcntl.flock(lock, fcntl.LOCK_UN)
             channel.sendall(json.dumps(result).encode())
             channel.close()
-            listener.settimeout(idle or None)
             signal.alarm(0)
+            # Keep bursts fast. Balanced releases the weights after a quiet
+            # second, without extending the user's deadline for full exit.
+            if idle > 1:
+                deadline = time.monotonic() + idle
+                if not select.select([listener], [], [], 1)[0]:
+                    model = None
+                    gc.collect()
+                    trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+                    if trim is not None:
+                        trim(0)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                listener.settimeout(remaining)
+            else:
+                listener.settimeout(idle or None)
             try:
                 channel, _ = listener.accept()
             except TimeoutError:
@@ -154,6 +174,11 @@ if __name__ == "__main__":
             if request is None:
                 break
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if model is None:
+                # Reuse the verified class and tokenizer. Never resolve new
+                # Python code or a checkpoint path from a follow-up request.
+                model = model_class.from_pretrained(str(folder), local_files_only=True).eval()
+                model.tokenizer = tokenizer
             result = rank(request)
             idle = request["idle"]
             del request

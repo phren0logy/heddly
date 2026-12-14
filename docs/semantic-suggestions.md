@@ -28,10 +28,12 @@ Enabling an embedding server unloads the local model and hides the memory contro
 | Mode | When it loads | When it unloads |
 | --- | --- | --- |
 | On demand | Every request | As soon as the request ends |
-| Balanced (default) | First request or manual warmup | After 60 idle seconds by default. Enter 1–3600 seconds. Each request resets the timer. |
+| Balanced (default) | First request or manual warmup | Release model weights after one quiet second. Exit after 60 idle seconds by default. Choose 1–3600 seconds. Each request resets the timer. |
 | Always ready | On selection and when the Omarchy picker loads at login | When you switch mode, change provider, disable suggestions or end the session |
 
-The 0.6B installation uses about 3.3 GiB on disk. Keeping it loaded uses about 1.5 GiB of memory on the XPS. The first request imports the inference libraries and loads the model. In one isolated XPS test from the Dashtext shortcut, the picker accepted input after 160 ms and showed suggestions after 2.79 seconds. The second review reused the model and showed suggestions after 178 ms. These measurements include keyboard dispatch and polling for the picker state. Machine load, input length and vocabulary affect this. The encoder has a 90-second deadline. Large vocabularies may need several requests to finish indexing, as completed batches are cached.
+The 0.6B installation uses about 3.3 GiB on disk. The first request takes a few seconds to load the inference libraries, tokenizer and model. **Balanced** keeps the tokenizer (which splits text into model inputs) and the Python runtime ready between requests. Requests within one second reuse the loaded model. Later requests reload its weights from local files until the worker exits. A one-second timeout simply exits.
+
+In a disposable XPS test, the worker used 1,517 MiB while loaded and 477–478 MiB after releasing weights. With the files still cached by Linux, three subsequent CLI searches took 154, 224 and 149 ms including reload. These are process memory readings, including file-backed pages. The operating system may retain those pages in its disk cache. Machine load, input length and vocabulary affect this. The encoder has a 90-second deadline. Large vocabularies may need several requests to finish indexing, as completed batches are cached.
 
 Reuse requires a private Linux `XDG_RUNTIME_DIR`. The model worker accepts requests on a private Unix socket. To load the selected model before a tagging session, use `heddly semantic warmup`. This reads no library or document. The Omarchy overlay calls `heddly semantic login` automatically. On another desktop you can run that command at login. It exits without loading a model unless both lightweight and Always ready are selected. No additional startup service is installed.
 
