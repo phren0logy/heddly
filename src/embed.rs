@@ -136,6 +136,11 @@ impl Model {
             let err = |e: &dyn std::fmt::Display| anyhow::anyhow!("{e}");
             let builder = Session::builder(&self.environment).map_err(|e| err(&e))?;
             let builder = builder.with_intra_threads(threads).map_err(|e| err(&e))?;
+            // ort defaults to MaxEfficiency, which registers CoreML on macOS
+            // and recompiles the whole model on every load. Stay on the CPU.
+            let builder = builder
+                .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
+                .map_err(|e| err(&e))?;
             // Prepacking copies every weight at load. Skipping it cuts a
             // Balanced reload from about 700 ms to 120 ms for a few
             // milliseconds per query.

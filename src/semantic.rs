@@ -357,23 +357,13 @@ fn encode_server(_: &Path, _: &Value) -> Result<Vec<usize>> {
 
 #[cfg(unix)]
 fn encode_server(dir: &Path, request: &Value) -> Result<Vec<usize>> {
-    let mut child = Command::new("/usr/bin/python3")
-        .current_dir(dir)
-        .args([
-            "-I",
-            "-c",
-            include_str!("../integrations/semantic/server.py"),
-        ])
-        .arg(std::process::id().to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let sent = serde_json::to_writer(child.stdin.take().context("missing pipe")?, request);
-    let out = child.wait_with_output()?;
-    sent?;
-    ensure!(out.status.success(), "embedding provider unavailable");
-    Ok(serde_json::from_slice(&out.stdout)?)
+    // One provider request at a time per user, like the local model.
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("inference.lock"))?;
+    lock.try_lock()?;
+    crate::provider::rank(request).context("embedding provider unavailable")
 }
 
 #[cfg(windows)]

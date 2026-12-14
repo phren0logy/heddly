@@ -182,7 +182,7 @@ The trimmed `query` is limited to 512 UTF-8 bytes. For `context`, supply `title`
 
 The ranked strings are existing full tag paths. An empty array with `available:true` means no match. Off, missing, busy or failed inference returns `available:false` with an empty array. Invalid requests return `ok:false`. Older v2 clients may reject the operation. Keep ordinary prefix search working in all cases. Run asynchronously, allow up to 100 seconds for initial indexing and discard stale results after the user changes drafts. Never assign a suggestion without confirmation. Apply only the chosen changes through `edit`.
 
-See [local model setup and data handling](semantic-suggestions.md). The [synthetic Dashtext-style check](../integrations/semantic/check.py) demonstrates a positive example and a no-match control without reading any drafts.
+See [local model setup and data handling](semantic-suggestions.md). The [synthetic Dashtext-style check](../tests/semantic.rs) (`model_pilot`) demonstrates a positive example and a no-match control without reading any drafts.
 
 ### Editing without losing another app's changes
 

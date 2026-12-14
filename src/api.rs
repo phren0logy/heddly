@@ -64,9 +64,14 @@ enum Operation {
 pub fn run(db: &mut Library) -> Result<Value> {
     let mut bytes = Vec::new();
     std::io::stdin().take(65537).read_to_end(&mut bytes)?;
+    handle(db, &bytes)
+}
+
+/// Answer one versioned JSON request, as `heddly api` would.
+pub fn handle(db: &mut Library, bytes: &[u8]) -> Result<Value> {
     ensure!(bytes.len() <= 65536, "request exceeds 64 KiB");
     let request: Request =
-        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid API request"))?;
+        serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!("invalid API request"))?;
     ensure!(request.version == VERSION, "unsupported API version");
     let mut reply = json!({"version":VERSION,"ok":true});
     match request.command {

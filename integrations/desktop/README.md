@@ -79,7 +79,7 @@ This works alongside an existing dialog. It cannot insert a tag field into every
 
 ## Optional Folio integration
 
-Folio can show **Edit Tags…** on a single local file and display assignments in the details column. Install only if you want those additions. Python 3 and the shared launcher are required. From the repository root run the following for a new plugin directory.
+Folio can show **Edit Tags…** on a single local file and display assignments in the details column. Install only if you want those additions. The shared launcher and `heddly` on Folio's PATH are required. From the repository root run the following for a new plugin directory.
 
 ```sh
 plugin="${XDG_DATA_HOME:-$HOME/.local/share}/folio/plugins/heddly"

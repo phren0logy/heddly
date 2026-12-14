@@ -10,7 +10,7 @@ Use `heddly summon draft UUID` for normal editing. For recommendation review, fo
 
 ## Install on Linux
 
-Make sure `heddly` and `dashtext` are on the desktop session's PATH. The helper uses Python 3. The picker also needs Omarchy. Initialize Heddly once with `heddly init` on a fresh installation. Review the files, then run from the Heddly checkout.
+Make sure `heddly` and `dashtext` are on the desktop session's PATH. The helper is a shell shim for `heddly dashtext-action`. The picker also needs Omarchy. Initialize Heddly once with `heddly init` on a fresh installation. Review the files, then run from the Heddly checkout.
 
 ```sh
 actions="${XDG_CONFIG_HOME:-$HOME/.config}/dashtext/actions"

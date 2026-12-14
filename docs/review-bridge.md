@@ -51,7 +51,8 @@ to overlays.
 
 For a separate device process, configure the absolute path of
 [heddly-review-socket](../integrations/omarchy/heddly-review-socket) as the
-helper instead. It requires Python 3 and accepts one client on the Unix stream
+helper instead. It is a shell shim for `heddly review-socket`, so `heddly` must be on
+the picker's PATH. It accepts one client on the Unix stream
 socket `$XDG_RUNTIME_DIR/heddly/review.sock`. The directory is private (0700)
 and the socket is owner-only (0600). **Any process running as your user can
 connect first, read these labels and stage toggles.** Prefer the private pipe

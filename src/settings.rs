@@ -13,13 +13,13 @@ use url::{Host, Url};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Server {
-    endpoint: String,
-    model: String,
+    pub(crate) endpoint: String,
+    pub(crate) model: String,
     pub documents: bool,
     #[serde(default)]
-    roles: bool,
+    pub(crate) roles: bool,
     #[serde(default)]
-    keyring: bool,
+    pub(crate) keyring: bool,
 }
 
 impl Server {

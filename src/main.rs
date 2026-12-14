@@ -1,8 +1,12 @@
 mod api;
 mod dashtext;
+#[cfg(unix)]
+mod integrations;
 mod interactive;
 mod overlay;
 mod picker;
+#[cfg(unix)]
+mod provider;
 #[cfg(unix)]
 mod review;
 #[cfg(windows)]
@@ -67,6 +71,18 @@ enum Command {
     #[cfg(unix)]
     #[command(hide = true)]
     ReviewWorker,
+    /// Run one Dashtext action step from stdin. Used by integrations/dashtext/heddly-action.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    DashtextAction,
+    /// Print Folio details rows for one file. Used by integrations/folio/heddly/details.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    FolioDetails { file: String },
+    /// Bridge the picker's review pipes to one local socket client.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    ReviewSocket,
     #[cfg(windows)]
     #[command(hide = true)]
     Desktop,
@@ -331,7 +347,20 @@ fn main() -> Result<()> {
     if matches!(cli.command, Command::Settings) {
         return settings::run(&cli.db.map_or_else(default_path, Ok)?);
     }
+    #[cfg(target_os = "linux")]
+    if matches!(cli.command, Command::ReviewSocket) {
+        integrations::review_socket();
+    }
     let default = cli.db.is_none();
+    #[cfg(unix)]
+    if let Command::FolioDetails { file } = cli.command {
+        integrations::folio_details(cli.db.map_or_else(default_path, Ok), file);
+    }
+    #[cfg(unix)]
+    if matches!(cli.command, Command::DashtextAction) {
+        let path = cli.db.clone().map_or_else(default_path, Ok);
+        return integrations::dashtext_action(cli.db.as_deref(), path);
+    }
     let path = cli.db.map_or_else(default_path, Ok);
     if matches!(cli.command, Command::Api) {
         return match path
@@ -401,7 +430,11 @@ fn main() -> Result<()> {
         | Command::Overlay
         | Command::Summon { .. } => unreachable!(),
         #[cfg(unix)]
-        Command::ReviewWorker => unreachable!(),
+        Command::ReviewWorker | Command::DashtextAction | Command::FolioDetails { .. } => {
+            unreachable!()
+        }
+        #[cfg(target_os = "linux")]
+        Command::ReviewSocket => unreachable!(),
         #[cfg(unix)]
         Command::SemanticWorker { .. } => unreachable!(),
         #[cfg(windows)]

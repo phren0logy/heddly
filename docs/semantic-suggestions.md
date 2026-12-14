@@ -18,7 +18,8 @@ On macOS, use the CLI inside the app: `Heddly.app/Contents/Helpers/heddly`.
 heddly semantic install --onnx /path/to/export
 heddly semantic lightweight
 heddly semantic
-python3 integrations/semantic/check.py
+# From a checkout, check the installed model with disposable libraries:
+cargo test --release --test semantic -- --ignored --nocapture --test-threads 1
 ```
 
 Press Super+Y, enter a phrase and press Ctrl+J. Enter filters by the selected tag. Esc returns to the original query. Applications can submit [explicit document excerpts](app-integration.md#semantic-recommendations). Heddly never opens a document or reads a draft for inference.
@@ -53,11 +54,11 @@ echo '{"op":"memory","memory":{"mode":"balanced","seconds":120}}' | heddly setti
 echo '{"op":"memory","memory":{"mode":"always_ready"}}' | heddly settings
 ```
 
-Run `python3 integrations/semantic/check-memory.py target/release/heddly --idle` to test all modes with disposable settings and the installed model. Run `python3 integrations/semantic/check.py target/release/heddly --idle` to measure latency and check the default timeout.
+Run `HEDDLY_SEMANTIC_IDLE=1 cargo test --release --test semantic -- --ignored --nocapture --test-threads 1` to test all modes with disposable settings and the installed model, measure latency and check the default timeout. Without `HEDDLY_SEMANTIC_IDLE=1` the tests skip the two 62-second waits. They read the model from `HEDDLY_SEMANTIC_SOURCE` if set, otherwise from the install folder above.
 
 ## Use your own server
 
-Choose **Embedding server** in suggestion settings. Enter the full OpenAI-compatible embeddings URL and the exact model ID. Use HTTPS with a trusted certificate. Plain HTTP is limited to `127.0.0.1` and `[::1]`. Use a canonical URL ending in `/embeddings` without a query, fragment or credentials. Python 3 and the system trust store are required. There is no discovery, redirect following, proxy setting or automatic switch to another provider.
+Choose **Embedding server** in suggestion settings. Enter the full OpenAI-compatible embeddings URL and the exact model ID. Use HTTPS with a trusted certificate. Plain HTTP is limited to `127.0.0.1` and `[::1]`. Use a canonical URL ending in `/embeddings` without a query, fragment or credentials. Heddly verifies certificates with the operating system's trust store. There is no discovery, redirect following, proxy setting or automatic switch to another provider.
 
 1. For servers that distinguish roles, enable **Send query and document roles**. This adds `input_type` with `query` or `document`. Leave it off for symmetric models.
 2. For bearer authentication, save a token interactively with `secret-tool store --label=Heddly heddly-endpoint https://example.org/v1/embeddings`, substituting the exact endpoint. Enable keyring access in the picker. No token goes into the profile, app requests or command arguments.
@@ -65,7 +66,7 @@ Choose **Embedding server** in suggestion settings. Enter the full OpenAI-compat
 4. **Allow tag paths and searches only** sends the full eligible vocabulary and search phrase on semantic searches. Excerpt requests return unavailable without contacting the server. **Also allow titles and document excerpts** sends those inputs on explicit app requests, including reviews launched by apps. The server may store them. This setting affects every library for the current user. App-specific switches remain independent.
 5. Select a local model or turn suggestions off to replace the server configuration. This leaves the keyring entry alone. Requests already sent cannot be recalled.
 
-The server path normalizes and compares vectors in memory and recomputes tag vectors in batches of 32. It never mixes provider results with Perplexity's SQLite cache. Scores use experimental cutoffs of 0.28 and 0.05 below the top match. Large vocabularies can hit the 20-second deadline. Run `python3 integrations/semantic/check-server.py target/release/heddly` for the isolated loopback checks.
+The server path normalizes and compares vectors in memory and recomputes tag vectors in batches of 32. It never mixes provider results with Perplexity's SQLite cache. Scores use experimental cutoffs of 0.28 and 0.05 below the top match. Large vocabularies can hit the 20-second deadline. `cargo test --release --test semantic` runs the isolated loopback checks. It needs no model.
 
 The picker uses `heddly settings` with one JSON object on stdin. For example, inspect settings or probe without enabling sharing.
 
@@ -82,6 +83,6 @@ A previous local `large` selection is treated as off. Existing files stay in pla
 
 Each library gets a separate SQLite cache. Keys hash the family, width, format version, encoder role and exact tag path. The cache holds normalized tag vectors and the producing revision and runtime build. The encoder reuses only entries from the selected 0.6B revision and ONNX build. Renamed or retired paths no longer participate in ranking. Old cached vectors may remain on disk. Treat them as private data. To clear the cache while idle, remove only the hash-named `.sqlite` files inside the semantic directory.
 
-Search encodes typed text as a query and full tag paths as documents. Excerpt suggestions reverse the roles. The encoder breaks long excerpts into non-overlapping passages of 256 tokens and uses the best score. Paths over 512 UTF-8 bytes are excluded from semantic lookup. Against the original PyTorch worker, the Rust ONNX encoder's vectors had a minimum cosine of 0.9999996 across queries, tags, Unicode and split excerpts. The development set below gave identical results. The pilot keeps search scores of at least 0.28 and within 0.05 of the best score. For excerpts it uses 0.255 and 0.025 respectively. The eight-prompt development set in `integrations/semantic/evaluate.py` improved from one to four top hits in five relevant examples. Gardening still missed. All three unrelated prompts returned no matches. These examples informed the cutoffs and do not measure independent accuracy. These thresholds are experimental. Scores are not probabilities.
+Search encodes typed text as a query and full tag paths as documents. Excerpt suggestions reverse the roles. The encoder breaks long excerpts into non-overlapping passages of 256 tokens and uses the best score. Paths over 512 UTF-8 bytes are excluded from semantic lookup. Against the original PyTorch worker, the Rust ONNX encoder's vectors had a minimum cosine of 0.9999996 across queries, tags, Unicode and split excerpts. The development set below gave identical results. The pilot keeps search scores of at least 0.28 and within 0.05 of the best score. For excerpts it uses 0.255 and 0.025 respectively. The eight-prompt development set in `model_development_set` in [tests/semantic.rs](../tests/semantic.rs) improved from one to four top hits in five relevant examples. Gardening still missed. All three unrelated prompts returned no matches. These examples informed the cutoffs and do not measure independent accuracy. These thresholds are experimental. Scores are not probabilities.
 
 The built-in model runs offline. Requests travel through pipes or same-user Unix sockets. The worker does not log document text, persist document vectors or change assignments. These are application-level protections. The worker runs with the same OS privileges as Heddly.

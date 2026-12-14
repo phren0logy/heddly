@@ -348,7 +348,7 @@ wtype -s 80 -k Right -k space -k F6 -s 250 'two words' -s 300 -k Escape &
 expect '.staged==["travel"] and .query=="two words" and .primaryKey=="" and (.guide|contains("Tab"))'
 expect '.opened==false'
 # Real keyboard navigation and a delayed synthetic server, all inside private Sway.
-python3 integrations/semantic/check-server.py --serve > "$D/endpoint" &
+python3 integrations/omarchy/embeddings-fixture.py > "$D/endpoint" &
 serverpid=$!
 trap 'kill "$serverpid" "$pid" "$swaypid" 2>/dev/null || true; cat "$D/qs.log"; rm -rf "$D"' EXIT
 for i in {1..100}; do [[ -s $D/endpoint ]] && break; sleep .02; done
