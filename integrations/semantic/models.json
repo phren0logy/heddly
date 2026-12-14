@@ -2,17 +2,15 @@
   "lightweight": {
     "repo": "perplexity-ai/pplx-embed-v2-context-0.6b",
     "revision": "91073e9a1fa6f797033647ee7acc6ff27aad77fb",
+    "build": "onnx-fp32-4aed3574",
     "files": {
-      "config.json": "f07bbe5fcde7c2e5a0c43289b92d750f8e07a6fa1b6d87d976681fc5c60f7781",
-      "configuration_pplx_contextual.py": "fc05839ea7274b6d0c2c02aea7157a247df081bd31f647c8d612e7552ceba99a",
-      "contextual_head.safetensors": "f02db5013d952a78558c98ec9601aa17bfb5129123d373d353879a6858e4e3e1",
-      "image_processing.py": "4799c1484133bbafaf12d7a7f4882381f94a1367dedadd411a0acfda184dec79",
-      "model-00001-of-00001.safetensors": "f6d1f603468c991a7460618c40a01ab24269a2e8c7b55e7aac1ad47aa72f8da0",
-      "model.safetensors.index.json": "6b3c153f957a3258493f1f88c879a57eb04967c095536ea7b797b35c343dc31d",
-      "modeling_pplx_contextual.py": "e0248c3b8ec25b1e72992bdc46dc7d7e8bb95461f3972c976d677ee739ab68c6",
-      "processor_config.json": "14932921ca485d458a04dafd8069fbb0a4505622a48208d19ed247115801385b",
       "tokenizer.json": "d76b678db762df7761041239ca8950fb190135c94bb66ce8aeff5a0ff2933cf5",
-      "tokenizer_config.json": "85d5045a11205796e6ec9615f104437813b9d1810debb2669219fe32901eb922"
-    }
+      "text_model.onnx": "4595f3c1e1aa203a5f2540a328068e26aa2a574ddc7b36570bf9c212fbb39eda",
+      "text_model.onnx.data": "4aed3574ac827e5c16fa3a6a92a27ec2f08fce48fd88b8d40e46d0039a38e734"
+    },
+    "export": [
+      "text_model.onnx",
+      "text_model.onnx.data"
+    ]
   }
 }

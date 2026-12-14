@@ -1,4 +1,4 @@
-"""Private Perplexity 0.6B CPU encoder. Only numeric positions leave this process."""
+"""Private Perplexity 0.6B CPU encoder (ONNX export). Only numeric positions leave this process."""
 import ctypes
 import fcntl
 import gc
@@ -24,23 +24,58 @@ def unit(raw):
     return values / lengths
 
 
+def prepare(texts, query):
+    # Mirror the checkpoint's own encode_queries and encode for single strings:
+    # queries prepend "[Q] " and pool every token; documents prepend "[D] " and
+    # pool only the tokens that overlap the text itself.
+    prefix = "" if query else "[D] "
+    rows = tokenizer.encode_batch([prefix + text for text in texts])
+    size = max(len(row.ids) for row in rows) + int(query)
+    ids = np.full((len(rows), size), PAD, dtype=np.int64)
+    attention = np.zeros_like(ids)
+    pool = np.zeros_like(ids)
+    for i, (text, row) in enumerate(zip(texts, rows, strict=True)):
+        tokens = row.ids
+        if query:
+            tokens = [QUERY, *tokens]
+            pool[i, :len(tokens)] = 1
+        else:
+            start, end = len(prefix), len(prefix) + len(text)
+            span = [j for j, (a, b) in enumerate(row.offsets) if b > a and a < end and b > start]
+            if not span:
+                raise ValueError("Document produced no tokens")
+            pool[i, span[0]:span[-1] + 1] = 1
+        ids[i, :len(tokens)] = tokens
+        attention[i, :len(tokens)] = 1
+    return {"input_ids": ids, "attention_mask": attention, "pool_mask": pool}
+
+
 def encode(texts, query):
-    method = model.encode_queries if query else model.encode
-    raw = method([[text] for text in texts], normalize_embeddings=False)
-    return unit(np.vstack(raw))
+    return unit(session.run(None, prepare(texts, query))[0])
 
 
 def inputs(text, query):
     if query:
         return encode([text], True)
     # Bound CPU attention memory. A long excerpt becomes independent passages.
-    ids = model.tokenizer.encode(text, add_special_tokens=False, split_special_tokens=True)
+    ids = tokenizer.encode(text, add_special_tokens=False).ids
     if not ids or len(ids) > 2048:
         raise ValueError("Invalid excerpt size")
     if len(ids) <= 256:
         return encode([text], False)
-    return np.vstack([encode([model.tokenizer.decode(ids[i:i+256])], False)
+    return np.vstack([encode([tokenizer.decode(ids[i:i+256], skip_special_tokens=False)], False)
                       for i in range(0, len(ids), 256)])
+
+
+def load():
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+    options.log_severity_level = 3
+    # Prepacking copies every weight at load. Skipping it cuts a Balanced
+    # reload from about 700 ms to 120 ms for a few milliseconds per query.
+    options.add_session_config_entry("session.disable_prepacking", "1")
+    return ort.InferenceSession(str(folder / "text_model.onnx"), options,
+                                providers=["CPUExecutionProvider"])
 
 
 def rank(request):
@@ -63,7 +98,7 @@ def rank(request):
         missing = []
         for key, tag in zip(keys, tags):
             row = cache.execute("SELECT vector FROM vectors WHERE key=? AND revision=?",
-                                (key, spec["revision"])).fetchone()
+                                (key, revision)).fetchone()
             if row and len(row[0]) == 4096:
                 vector = np.frombuffer(row[0], dtype="<f4")
                 if abs(float(np.linalg.norm(vector)) - 1) < 0.001:
@@ -76,7 +111,7 @@ def rank(request):
                 for (key, _), vector in zip(missing, fresh, strict=True):
                     vectors[key] = vector
                     cache.execute("INSERT OR REPLACE INTO vectors VALUES(?,?,?)",
-                                  (key, spec["revision"], vector.astype("<f4").tobytes()))
+                                  (key, revision, vector.astype("<f4").tobytes()))
         scores.extend((np.stack([vectors[k] for k in keys]) @ probe.T).max(axis=1).tolist())
     cache.close()
     # Short labels used as queries against excerpts score lower than
@@ -105,25 +140,28 @@ if __name__ == "__main__":
     else:
         request = json.load(sys.stdin)
     spec = request["spec"]
+    # Cached tag vectors belong to one checkpoint and one runtime build.
+    revision = f"{spec['revision']}/{spec['build']}"
     folder = root / "lightweight"
     for name, checksum in spec["files"].items():
         path = folder / name
-        if not path.is_file() or (name.endswith((".py", ".json")) and
+        # The installer hashed the 2 GB weights. Recheck the graph and tokenizer.
+        if not path.is_file() or (name.endswith((".onnx", ".json")) and
                 hashlib.sha256(path.read_bytes()).hexdigest() != checksum):
             raise ValueError("Model files changed")
-    os.environ.update(HF_HUB_OFFLINE="1", HF_HOME=str(root / "hf"),
-                      HF_MODULES_CACHE=str(root / "hf/modules"), TOKENIZERS_PARALLELISM="false",
-                      HF_HUB_DISABLE_TELEMETRY="1", TRANSFORMERS_VERBOSITY="error",
-                      HF_HUB_DISABLE_PROGRESS_BARS="1")
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
     import numpy as np
-    import torch
-    from transformers import AutoModel, AutoTokenizer
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
 
-    torch.set_num_threads(min(4, os.cpu_count() or 1))
-    model = AutoModel.from_pretrained(str(folder), local_files_only=True, trust_remote_code=True).eval()
-    model_class = type(model)
-    tokenizer = AutoTokenizer.from_pretrained(str(folder), local_files_only=True, trust_remote_code=True)
-    model.tokenizer = tokenizer
+    tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    tokenizer.encode_special_tokens = True
+    tokenizer.no_padding()
+    tokenizer.no_truncation()
+    QUERY, PAD = tokenizer.token_to_id("[Q] "), tokenizer.token_to_id("<|endoftext|>")
+    if (QUERY, PAD) != (248077, 248044):
+        raise ValueError("Unexpected tokenizer")
+    session = load()
     result = rank(request)
     if not warm:
         # Rust waits for this one-shot child to exit. The cache is already
@@ -152,7 +190,7 @@ if __name__ == "__main__":
             if idle > 1:
                 deadline = time.monotonic() + idle
                 if not select.select([listener], [], [], 1)[0]:
-                    model = None
+                    session = None
                     gc.collect()
                     trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
                     if trim is not None:
@@ -174,11 +212,10 @@ if __name__ == "__main__":
             if request is None:
                 break
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if model is None:
-                # Reuse the verified class and tokenizer. Never resolve new
-                # Python code or a checkpoint path from a follow-up request.
-                model = model_class.from_pretrained(str(folder), local_files_only=True).eval()
-                model.tokenizer = tokenizer
+            if session is None:
+                # Reuse the verified tokenizer and graph path. Never resolve a
+                # new path from a follow-up request.
+                session = load()
             result = rank(request)
             idle = request["idle"]
             del request

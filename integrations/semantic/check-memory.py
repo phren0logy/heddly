@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError("No encoder in the private profile")
 
     def memory(proc, mapped):
-        assert (".safetensors" in (proc/"maps").read_text()) == mapped
+        assert ("text_model.onnx.data" in (proc/"maps").read_text()) == mapped
         return int((proc/"status").read_text().split("VmRSS:")[1].split()[0]) // 1024
 
     def query():

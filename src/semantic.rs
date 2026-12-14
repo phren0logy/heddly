@@ -65,12 +65,15 @@ pub fn profile(dir: &Path) -> String {
 pub fn model(dir: &Path, name: &str) -> Result<Value> {
     let specs: Value = serde_json::from_str(include_str!("../integrations/semantic/models.json"))?;
     let spec = specs.get(name).context("semantic suggestions disabled")?;
+    // An install records the source checkpoint and the runtime build together.
+    let expected = format!(
+        "{}/{}",
+        spec["revision"].as_str().unwrap_or_default(),
+        spec["build"].as_str().unwrap_or_default()
+    );
     ensure!(
         dir.join("venv/bin/python").is_file()
-            && fs::read_to_string(dir.join(name).join("revision"))
-                .ok()
-                .as_deref()
-                == spec["revision"].as_str(),
+            && fs::read_to_string(dir.join(name).join("revision")).ok() == Some(expected),
         "install the selected model with integrations/semantic/install.py first"
     );
     Ok(spec.clone())
