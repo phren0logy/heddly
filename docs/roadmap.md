@@ -26,7 +26,8 @@ The 0.10 [acceptance checks](scenarios.md#010-pilot) cover repair across filesys
 
 1. **Repair verification.** [Locate file](sync.md#repair-a-file) and alias search shipped in the 0.9 pilot. Repeat the [repair matrix](retrieval-plan.md#first-pilot) across restarts, storage devices and filesystems. Check creation-time availability and keep ambiguous items separate.
 2. **Project retrieval.** Try Ctrl+K → Preview items tagged… on a result. Test Project Preview and the basket in real workflows before adding saved filters or multi-file input. Keep explicit connections on paper until there is a portable identity for connections and a compatible protocol. See the [decision criteria](retrieval-plan.md).
-3. **Interoperability.** Consider selected-file metadata import only with a real consumer and a confirmation preview. Keep native writes, additional platforms and background indexing deferred.
+3. **Email and calendar events.** Tag Gmail and Microsoft 365 messages and events through a local AI agent, with a stored link and an editable title. See the [design proposal](email-calendar-plan.md). First check what each connector returns.
+4. **Interoperability.** Consider selected-file metadata import only with a real consumer and a confirmation preview. Keep native writes, additional platforms and background indexing deferred.
 
 ## macOS pilot
 
