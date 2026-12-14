@@ -296,7 +296,7 @@ ipc dismiss
 expect '.opened==false'
 if [[ ${1:-} == --semantic ]]; then
     mkdir -p "$XDG_DATA_HOME/heddly/semantic"
-    ln -s "$model_dir"/{venv,lightweight} "$XDG_DATA_HOME/heddly/semantic/"
+    ln -s "$model_dir"/lightweight "$XDG_DATA_HOME/heddly/semantic/"
     heddly semantic lightweight
     heddly tag file "$D/second" personal/vehicle/maintenance
     integrations/desktop/heddly-desktop

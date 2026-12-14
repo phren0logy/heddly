@@ -12,14 +12,23 @@ import tempfile
 import time
 
 binary = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else "heddly"
-source = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "heddly/semantic"
+def installed():
+    """The user's installed model folder, as Heddly's default_path() finds it."""
+    if os.getenv("XDG_DATA_HOME"):
+        return Path(os.environ["XDG_DATA_HOME"]) / "heddly/semantic"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/Heddly/semantic"
+    return Path.home() / ".local/share/heddly/semantic"
+
+
+source = installed()
 with tempfile.TemporaryDirectory() as temp:
     home = Path(temp)
     env = dict(os.environ, HOME=temp, XDG_DATA_HOME=temp, XDG_RUNTIME_DIR=temp)
     env.pop("HEDDLY_DB", None)
     root = home / "heddly/semantic"
     root.mkdir(parents=True)
-    for name in ["venv", "lightweight"]:
+    for name in ["lightweight"]:
         (root / name).symlink_to(source / name, target_is_directory=True)
 
     def run(*args, data=None):

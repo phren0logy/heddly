@@ -11,6 +11,7 @@ mod windows;
 use dunce::canonicalize;
 #[cfg(unix)]
 use fs::canonicalize;
+mod embed;
 mod search;
 mod semantic;
 mod settings;
@@ -49,11 +50,18 @@ enum Command {
     Settings,
     /// Manage automatic sync over Tailscale. Defaults to local status.
     Sync(sync::Options),
-    /// Show or select a local model, or warm the enabled 0.6B model. No downloads.
+    /// Show or select a local model, warm the enabled 0.6B model, or install it.
+    /// Only install downloads.
     Semantic {
-        #[arg(value_parser = ["off", "lightweight", "warmup", "login"])]
+        #[arg(value_parser = ["off", "lightweight", "warmup", "login", "install"])]
         profile: Option<String>,
+        /// With install: the folder holding the verified ONNX export.
+        #[arg(long)]
+        onnx: Option<PathBuf>,
     },
+    #[cfg(unix)]
+    #[command(hide = true)]
+    SemanticWorker { socket: PathBuf },
     /// Serve one graphical picker over newline-delimited JSON until stdin closes.
     Overlay,
     #[cfg(unix)]
@@ -313,8 +321,12 @@ fn default_path() -> Result<PathBuf> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    if let Command::Semantic { profile } = cli.command {
-        return semantic::configure(profile);
+    if let Command::Semantic { profile, onnx } = cli.command {
+        return semantic::configure(profile, onnx);
+    }
+    #[cfg(unix)]
+    if let Command::SemanticWorker { socket } = &cli.command {
+        return semantic::worker(socket);
     }
     if matches!(cli.command, Command::Settings) {
         return settings::run(&cli.db.map_or_else(default_path, Ok)?);
@@ -390,6 +402,8 @@ fn main() -> Result<()> {
         | Command::Summon { .. } => unreachable!(),
         #[cfg(unix)]
         Command::ReviewWorker => unreachable!(),
+        #[cfg(unix)]
+        Command::SemanticWorker { .. } => unreachable!(),
         #[cfg(windows)]
         Command::Desktop => unreachable!(),
         Command::Menu => interactive::menu(&mut db, &path)?,

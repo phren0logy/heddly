@@ -7,13 +7,22 @@ import sys
 import tempfile
 import time
 
-source = Path(os.getenv("XDG_DATA_HOME") or Path.home()/".local/share")/"heddly/semantic"
+def installed():
+    """The user's installed model folder, as Heddly's default_path() finds it."""
+    if os.getenv("XDG_DATA_HOME"):
+        return Path(os.environ["XDG_DATA_HOME"]) / "heddly/semantic"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/Heddly/semantic"
+    return Path.home() / ".local/share/heddly/semantic"
+
+
+source = installed()
 binary = sys.argv[1] if len(sys.argv) > 1 else "heddly"
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp)
     root = home/"heddly/semantic"
     root.mkdir(parents=True)
-    for name in ("venv", "lightweight"):
+    for name in ("lightweight",):
         (root/name).symlink_to(source/name)
     env = dict(os.environ, HOME=tmp, XDG_RUNTIME_DIR=tmp, XDG_DATA_HOME=tmp,
                XDG_CONFIG_HOME=tmp, HEDDLY_DB=tmp+"/test.db")
@@ -35,18 +44,22 @@ with tempfile.TemporaryDirectory() as tmp:
         return any(home.glob("heddly-*.sock"))
 
     def worker():
-        # Only inspect the child whose working directory is this private fixture.
-        for cwd in Path("/proc").glob("[0-9]*/cwd"):
-            try:
-                if cwd.readlink() == root:
-                    return cwd.parent
-            except OSError:
-                continue
+        # Only inspect the worker whose socket lives in this private fixture.
+        rows = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True).stdout
+        for row in rows.splitlines():
+            pid, _, args = row.strip().partition(" ")
+            if "semantic-worker" in args and tmp in args:
+                return int(pid)
         raise AssertionError("No encoder in the private profile")
 
-    def memory(proc, mapped):
-        assert ("text_model.onnx.data" in (proc/"maps").read_text()) == mapped
-        return int((proc/"status").read_text().split("VmRSS:")[1].split()[0]) // 1024
+    def memory(pid, mapped):
+        if sys.platform == "linux":
+            maps = Path(f"/proc/{pid}/maps").read_text()
+        else:
+            maps = subprocess.run(["lsof", "-p", str(pid), "-Fn"], capture_output=True, text=True).stdout
+        assert ("text_model.onnx.data" in maps) == mapped
+        rss = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout
+        return int(rss) // 1024
 
     def query():
         result = json.loads(run("api", request=dict(version=2, op="recommend", query="car repair")))

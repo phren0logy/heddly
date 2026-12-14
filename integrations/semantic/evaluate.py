@@ -7,7 +7,16 @@ import sys
 import tempfile
 
 binary = sys.argv[1] if len(sys.argv) > 1 else "heddly"
-source = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "heddly/semantic"
+def installed():
+    """The user's installed model folder, as Heddly's default_path() finds it."""
+    if os.getenv("XDG_DATA_HOME"):
+        return Path(os.environ["XDG_DATA_HOME"]) / "heddly/semantic"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/Heddly/semantic"
+    return Path.home() / ".local/share/heddly/semantic"
+
+
+source = installed()
 cases = [
     ("Replacement cabinets and countertops", "home/kitchen/renovation"),
     ("The tomato seedlings need compost and regular watering.", "home/garden"),
@@ -21,7 +30,7 @@ cases = [
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)/"heddly/semantic"
     root.mkdir(parents=True)
-    for folder in ("venv", "lightweight"):
+    for folder in ("lightweight",):
         (root/folder).symlink_to(source/folder)
     env = dict(os.environ, HOME=tmp, XDG_DATA_HOME=tmp, XDG_RUNTIME_DIR=tmp, HEDDLY_DB=tmp+"/test.db")
 

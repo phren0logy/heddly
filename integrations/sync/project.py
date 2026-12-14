@@ -226,10 +226,10 @@ def project(root, peer, ssh, model):
     for tag in (TAG, "home/garden", "finance/taxes"):
         api(env, "create", name=tag)
     if model:
-        source = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "heddly/semantic"
+        source = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "heddly/semantic"  # Linux only
         private = Path(env["XDG_DATA_HOME"]) / "heddly/semantic"
         private.mkdir(parents=True)
-        for part in ("venv", "lightweight"):
+        for part in ("lightweight",):
             (private / part).symlink_to(source / part)
         run("heddly", "semantic", "lightweight", env=env)
     local_id = json.loads(run("tailscale", "status", "--json"))["Self"]["ID"]
