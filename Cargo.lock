@@ -1945,8 +1945,8 @@ dependencies = [
 
 [[package]]
 name = "tailnet-sync"
-version = "0.1.7"
-source = "git+https://github.com/phren0logy/tailnet-sync?tag=v0.1.7#df174d82b5c93818e2362304193c1356342cf9a2"
+version = "0.2.0"
+source = "git+https://github.com/phren0logy/tailnet-sync?tag=v0.2.0#0405b494170a0e77dbad9e48c12d6c87a2860530"
 dependencies = [
  "anyhow",
  "libc",
@@ -1954,6 +1954,7 @@ dependencies = [
  "serde_json",
  "socket2",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

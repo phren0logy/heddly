@@ -1,5 +1,6 @@
 """Run only against a named, trusted SSH host with the same Linux ABI."""
 import json
+import os
 import pathlib
 import shlex
 import sqlite3
@@ -10,7 +11,9 @@ import time
 import uuid
 
 host = sys.argv[1]
-binary = pathlib.Path("target/release/heddly").resolve()
+binary = pathlib.Path(os.environ.get("HEDDLY_SYNC_BINARY", "target/release/heddly")).resolve()
+# Optional builds for each machine, to test mixed versions.
+remote_binary = pathlib.Path(os.environ.get("HEDDLY_SYNC_REMOTE_BINARY", binary)).resolve()
 scope = str(uuid.uuid4())
 ssh = ["ssh", "--", host]
 
@@ -96,7 +99,7 @@ with tempfile.TemporaryDirectory() as local:
     now = remote(*b, *sync, "now", local_id)
     worker = None
     try:
-        with binary.open("rb") as src:
+        with remote_binary.open("rb") as src:
             sp.run(ssh + ["umask 077; cat > " + shlex.quote(exe)], stdin=src, check=True)
         output(remote("chmod", "700", exe))
         output(a + ["init"])

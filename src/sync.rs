@@ -9,13 +9,12 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use std::{
-    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::Arc,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tailnet_sync::{Device, Network, Policy, Session};
+use tailnet_sync::{App, Device, Incoming, Listener, Network, Policy, Session};
 use uuid::Uuid;
 
 #[derive(clap::Args)]
@@ -64,7 +63,7 @@ enum Action {
 struct Config {
     db: PathBuf,
     policy: PathBuf,
-    app: String,
+    app: App,
     collection: String,
     port: u16,
 }
@@ -92,11 +91,11 @@ impl Options {
             Action::On | Action::Off => set_enabled(&path, matches!(action, Action::On))?,
             Action::Exclude { node } => Policy::update(&policy, |p| {
                 p.excluded.insert(node);
-                Ok(())
+                Ok::<_, anyhow::Error>(())
             })?,
             Action::Include { node } => Policy::update(&policy, |p| {
-                p.excluded.remove(&node);
-                Ok(())
+                p.include(&node);
+                Ok::<_, anyhow::Error>(())
             })?,
             Action::Devices => {
                 let p = Policy::load(&policy)?;
@@ -123,9 +122,9 @@ impl Options {
                 };
                 let config = Config {
                     db: path,
+                    app: App::new(app.replacen("heddly/1/", "heddly/2/", 1), &policy)?,
                     policy,
-                    collection: app.clone(),
-                    app: app.replacen("heddly/1/", "heddly/2/", 1),
+                    collection: app,
                     port: self.port,
                 };
                 if let Action::Run { peer } = action {
@@ -141,7 +140,7 @@ impl Options {
                             Policy::load(&config.policy)?.allows(&net.tailnet, &node),
                             "device excluded"
                         );
-                        let listener = tailnet_sync::listen(&net, config.port)?;
+                        let listener = config.app.listen(&net, config.port)?;
                         listener.set_nonblocking(true)?;
                         println!("listening");
                         let deadline = Instant::now() + Duration::from_secs(60);
@@ -151,9 +150,9 @@ impl Options {
                                 Policy::load(&config.policy)?.allows(&net.tailnet, &node),
                                 "sync paused"
                             );
-                            if let Some(stream) = accept(&listener)? {
-                                ensure!(stream.peer_addr()?.ip() == d.ip, "unexpected device");
-                                break Session::accept(stream, &net, &config.app, &config.policy)?;
+                            if let Some(incoming) = listener.try_accept()? {
+                                ensure!(incoming.peer_addr().ip() == d.ip, "unexpected device");
+                                break incoming.authenticate(&config.app, &net)?;
                             }
                             thread::sleep(Duration::from_millis(100));
                         }
@@ -170,18 +169,6 @@ impl Options {
     }
 }
 
-fn accept(listener: &TcpListener) -> Result<Option<TcpStream>> {
-    match listener.accept() {
-        Ok((s, _)) => {
-            #[cfg(windows)]
-            changes::detach(&s)?;
-            s.set_nonblocking(false)?;
-            Ok(Some(s))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
 fn device<'a>(net: &'a Network, id: &str) -> Result<&'a Device> {
     net.peers
         .iter()
@@ -201,7 +188,7 @@ impl Config {
         Ok(net)
     }
     fn connect(&self, net: &Network, peer: &Device) -> Result<Session> {
-        Session::connect(net, peer, self.port, &self.app, &self.policy)
+        Ok(self.app.connect(net, peer, self.port)?)
     }
     fn exchange(&self, mut stream: Session, client: bool) -> Result<usize> {
         let mut db = Library::open(&self.db)?;
@@ -227,8 +214,8 @@ impl Config {
         );
         Policy::update(&self.policy, |p| {
             ensure!(p.allows(stream.tailnet(), &stream.peer().id), "sync paused");
-            p.last_sync.insert(
-                stream.peer().id.clone(),
+            p.record_sync(
+                stream.peer(),
                 SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
             );
             Ok(())
@@ -296,7 +283,7 @@ impl Config {
         let db = Library::open(&self.db)?;
         let mut version = db.data_version()?;
         let mut policy = Policy::load(&self.policy)?;
-        let mut active: Option<(TcpListener, Arc<Network>)> = None;
+        let mut active: Option<(Listener, Arc<Network>)> = None;
         let mut inbound: Vec<thread::JoinHandle<()>> = Vec::new();
         let mut outbound: Option<thread::JoinHandle<()>> = None;
         let mut due = Instant::now();
@@ -322,7 +309,7 @@ impl Config {
                             let listener = match active.take() {
                                 Some((listener, _)) => listener,
                                 None => {
-                                    let listener = tailnet_sync::listen(&net, self.port)?;
+                                    let listener = self.app.listen(&net, self.port)?;
                                     listener.set_nonblocking(true)?;
                                     #[cfg(windows)]
                                     watch.listen(&listener)?;
@@ -374,7 +361,9 @@ impl Config {
             }
             let wake = recheck.map_or(due, |t| t.min(due));
             if watch.wait(
-                active.as_ref().map(|(listener, _)| listener),
+                active
+                    .as_ref()
+                    .map(|(listener, _)| listener as &changes::Socket),
                 wake.saturating_duration_since(Instant::now()),
             )? {
                 let next = Policy::load(&self.policy)?;
@@ -402,29 +391,36 @@ impl Config {
                     due = due.min(Instant::now() + Duration::from_millis(350));
                 }
             }
-            if let Some((listener, net)) = &active
-                && let Some(stream) = accept(listener)?
-            {
-                let ip = stream.peer_addr()?.ip();
-                if inbound.len() >= 4
-                    || !net.peers.iter().any(|d| {
-                        d.ip == ip
-                            && peer.as_ref().is_none_or(|id| id == &d.id)
-                            && policy.allows(&net.tailnet, &d.id)
-                    })
-                {
+            let Some((listener, net)) = &active else {
+                continue;
+            };
+            let incoming: Incoming = match listener.try_accept() {
+                Ok(Some(incoming)) => incoming,
+                Ok(None) => continue,
+                Err(e) => {
+                    // The listening socket failed. Rebuild it on the next pass.
+                    eprintln!("sync paused: {e}");
+                    active = None;
+                    due = Instant::now() + Duration::from_secs(2);
                     continue;
                 }
-                let config = self.clone();
-                let net = net.clone();
-                inbound.push(thread::spawn(move || {
-                    if let Ok(session) = Session::accept(stream, &net, &config.app, &config.policy)
-                        && let Err(e) = config.exchange(session, false)
-                    {
-                        eprintln!("sync interrupted: {e}");
-                    }
-                }));
+            };
+            if inbound.len() >= 4
+                || !incoming.peer(net).is_some_and(|d| {
+                    peer.as_ref().is_none_or(|id| id == &d.id) && policy.allows(&net.tailnet, &d.id)
+                })
+            {
+                continue;
             }
+            let config = self.clone();
+            let net = net.clone();
+            inbound.push(thread::spawn(move || {
+                if let Ok(session) = incoming.authenticate(&config.app, &net)
+                    && let Err(e) = config.exchange(session, false)
+                {
+                    eprintln!("sync interrupted: {e}");
+                }
+            }));
         }
     }
 }

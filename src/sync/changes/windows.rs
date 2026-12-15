@@ -1,10 +1,5 @@
 use super::*;
-use std::{
-    io,
-    net::{TcpListener, TcpStream},
-    os::windows::{ffi::OsStrExt, io::AsRawSocket},
-    time::Duration,
-};
+use std::{io, os::windows::ffi::OsStrExt, time::Duration};
 use windows_sys::Win32::{
     Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0},
     Networking::WinSock::*,
@@ -45,7 +40,7 @@ impl Watch {
         })
     }
 
-    pub fn listen(&mut self, listener: &TcpListener) -> Result<()> {
+    pub fn listen(&mut self, listener: &Socket) -> Result<()> {
         // SAFETY: the listener has initialized Winsock. Keep the event alive
         // across waits and close it after the listener drops.
         unsafe {
@@ -62,7 +57,7 @@ impl Watch {
         Ok(())
     }
 
-    pub fn wait(&mut self, listener: Option<&TcpListener>, timeout: Duration) -> Result<bool> {
+    pub fn wait(&mut self, listener: Option<&Socket>, timeout: Duration) -> Result<bool> {
         let handles = [self.directory, self.incoming as HANDLE];
         let count = if listener.is_some() { 2 } else { 1 };
         let ms = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
@@ -93,7 +88,9 @@ impl Watch {
     }
 }
 
-pub fn detach(stream: &TcpStream) -> Result<()> {
+#[cfg(test)]
+fn detach(stream: &std::net::TcpStream) -> Result<()> {
+    use std::os::windows::io::AsRawSocket;
     // SAFETY: accepted sockets inherit the listener's event association.
     if unsafe { WSAEventSelect(stream.as_raw_socket() as _, 0, 0) } != 0 {
         return Err(socket_error().into());
@@ -115,7 +112,10 @@ impl Drop for Watch {
 
 #[test]
 fn repeated_accepts_wake_the_runner() -> Result<()> {
-    use std::io::{Read, Write};
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+    };
     let dir = tempfile::tempdir()?;
     let mut watch = Watch::new(&dir.path().join("db"))?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -125,7 +125,9 @@ fn repeated_accepts_wake_the_runner() -> Result<()> {
         let start = std::time::Instant::now();
         assert!(!watch.wait(Some(&listener), Duration::from_secs(5))?);
         assert!(start.elapsed() < Duration::from_secs(4));
-        let mut stream = super::super::accept(&listener)?.unwrap();
+        let (mut stream, _) = listener.accept()?;
+        detach(&stream)?;
+        stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(1)))?;
         client.write_all(b"ok")?;
         let mut bytes = [0; 2];

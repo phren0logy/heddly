@@ -124,18 +124,25 @@ mod mac {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Watch, detach};
+pub use windows::Watch;
+
+/// The listening socket the runner waits on alongside library changes.
+#[cfg(unix)]
+pub type Socket = dyn std::os::fd::AsFd;
+#[cfg(windows)]
+pub type Socket = dyn std::os::windows::io::AsRawSocket;
 
 #[cfg(unix)]
 impl Watch {
     pub fn wait(
         &mut self,
-        listener: Option<&std::net::TcpListener>,
+        listener: Option<&Socket>,
         timeout: std::time::Duration,
     ) -> Result<bool> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let socket = listener.map(|s| s.as_fd());
         let mut fds = vec![PollFd::new(&*self, PollFlags::IN)];
-        if let Some(socket) = listener {
+        if let Some(socket) = &socket {
             fds.push(PollFd::new(socket, PollFlags::IN));
         }
         poll(&mut fds, Some(&Timespec::try_from(timeout)?))?;
