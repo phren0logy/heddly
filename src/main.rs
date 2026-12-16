@@ -3,6 +3,7 @@ mod dashtext;
 #[cfg(unix)]
 mod integrations;
 mod interactive;
+mod okf;
 mod overlay;
 mod picker;
 #[cfg(unix)]
@@ -54,6 +55,9 @@ enum Command {
     Settings,
     /// Manage automatic sync over Tailscale. Defaults to local status.
     Sync(sync::Options),
+    /// Experimental: tag search over a plain folder of OKF Markdown notes.
+    /// Keeps its own rebuildable view and never edits existing files.
+    Okf(okf::Options),
     /// Show or select a local model, warm the enabled 0.6B model, or install it.
     /// Only install downloads.
     Semantic {
@@ -340,6 +344,9 @@ fn main() -> Result<()> {
     if let Command::Semantic { profile, onnx } = cli.command {
         return semantic::configure(profile, onnx);
     }
+    if let Command::Okf(options) = cli.command {
+        return options.run();
+    }
     #[cfg(unix)]
     if let Command::SemanticWorker { socket } = &cli.command {
         return semantic::worker(socket);
@@ -425,6 +432,7 @@ fn main() -> Result<()> {
         Command::Semantic { .. }
         | Command::Settings
         | Command::Sync(_)
+        | Command::Okf(_)
         | Command::Init
         | Command::Api
         | Command::Overlay

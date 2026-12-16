@@ -101,3 +101,74 @@ fn refuses_invalid_inputs_and_unrelated_databases() {
         assert_eq!(fs::metadata(db).unwrap().permissions().mode() & 0o077, 0);
     }
 }
+
+#[test]
+fn okf_folder_view_end_to_end() {
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join("Knowledge");
+    fs::create_dir(&folder).unwrap();
+    let view = dir.path().join("view.sqlite");
+    let okf = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_heddly"))
+            .arg("okf")
+            .arg("--view")
+            .arg(&view)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let f = folder.to_str().unwrap();
+    let existing = "---\ntype: Note\ntags: [Work]\nx-dashtext-id: keep-me\n---\nPlain text.\n";
+    fs::write(folder.join("existing.md"), existing).unwrap();
+    let added = okf(&[
+        "add",
+        f,
+        "--title",
+        "Quote",
+        "--resource",
+        "https://example.test/q",
+        "--tag",
+        "work/clients",
+        "--text",
+        "Card.",
+    ]);
+    let path = added["path"].as_str().unwrap();
+    let found = okf(&["find", f, "WORK"]);
+    assert_eq!(found["state"], "online");
+    let titles: Vec<&str> = found["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles.len(), 2, "{found}");
+    assert_eq!(
+        okf(&["find", f, "work", "--exact"])["notes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(okf(&["tags", f])["tags"].as_array().unwrap().len(), 2);
+    // Reading never changes a file; unknown keys stay in it.
+    assert_eq!(
+        fs::read_to_string(folder.join("existing.md")).unwrap(),
+        existing
+    );
+    assert!(
+        fs::read_to_string(folder.join(path))
+            .unwrap()
+            .starts_with("---\ntype: Note\n")
+    );
+    // Offline: the cached view still answers.
+    fs::rename(&folder, dir.path().join("gone")).unwrap();
+    let offline = okf(&["find", f, "work"]);
+    assert_eq!(offline["state"], "offline");
+    assert_eq!(offline["notes"].as_array().unwrap().len(), 2);
+}
