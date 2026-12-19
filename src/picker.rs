@@ -46,6 +46,12 @@ pub fn target() -> Result<Option<String>> {
     Ok(ui.run(title, |_| Ok(()))?.map(|_| ui.query))
 }
 
+/// Ask for one line of text, such as a folder path.
+pub fn text(title: &str) -> Result<Option<String>> {
+    let mut ui = Picker::new(Mode::Target, vec![], vec![]);
+    Ok(ui.run(title, |_| Ok(()))?.map(|_| ui.query))
+}
+
 pub fn choose(title: &str, rows: &[String]) -> Result<Option<usize>> {
     let mut ui = Picker::new(
         Mode::Choose,

@@ -1,40 +1,85 @@
-# OKF folder view (experimental)
+# OKF notes folder (experimental)
 
-Heddly can search a plain folder of Markdown notes by tag. The notes follow the [Open Knowledge Format (OKF) v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/dfef2d1572aba0f9a1b7d305f6cf02836b62cce1/SPEC.md), with no Heddly extensions. Heddly follows future OKF changes. The folder is the source of truth: a normal folder on Strix, reached from other devices through Tailscale's Taildrive file sharing. Heddly needs no sync, pairing or server of its own for this.
+Heddly can browse and search a plain folder of Markdown notes by tag. The notes follow the [Open Knowledge Format (OKF) v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/dfef2d1572aba0f9a1b7d305f6cf02836b62cce1/SPEC.md), with no Heddly extensions. PortableAI v0.3 files that are also OKF concepts, such as personas and software projects, are read as written.
 
-This is a first slice. It sits beside the existing library and Tailscale sync and does not change them. Removing the `okf` command and its cache removes it completely.
+The folder is the source of truth. Heddly needs no server, account, Tailscale or sync tool for it. Each person picks their own folder. If a sync tool such as Syncthing copies that folder between devices, Heddly works with it, but it never needs one.
+
+This sits beside the existing library and Tailscale sync and does not change them. Removing the `okf` command, its settings file and its cache removes it completely.
+
+## For testers
+
+1. Make or pick a folder of notes. A folder with only an `index.md` that says `okf_version: "0.3"` is a valid, empty collection.
+2. Choose it once: `heddly okf use ~/Notes`, or open Heddly's menu (`heddly`) and pick **Choose notes folder**.
+3. Browse it: menu, **Browse notes folder**. Pick tags, then a note; Heddly opens the file in your usual app.
+4. Or search from the command line: `heddly okf find sync`, `heddly okf review`.
+5. To try another collection, choose another folder. Results from the old one never show up in the new one.
 
 ## Commands
 
 ```
-heddly okf scan FOLDER                 # read the folder and refresh the view
-heddly okf find FOLDER TAG... [--exact] [--current] [--cached] [--limit N]
-heddly okf tags FOLDER [--cached]
-heddly okf add FOLDER --title T [--resource URL] [--tag T]... [--text TEXT] [--into SUBFOLDER]
+heddly okf use [FOLDER] [--clear]         # choose the folder, show it, or forget it
+heddly okf scan [--rebuild]               # reread the folder; --rebuild starts the index fresh
+heddly okf find [TAG]... [--exact] [--current] [--cached] [--limit N]
+heddly okf tags [--cached]
+heddly okf review [--cached]              # what needs a person's attention
+heddly okf watch [--interval SECONDS]     # follow changes as they happen
+heddly okf status                         # local only, or Syncthing and its peers
+heddly okf delivery PATH                  # saved here; delivered to peers?
+heddly okf add --title T [--resource URL] [--tag T]... [--text TEXT] [--into SUBFOLDER]
+               [--draft] [--source PATH_OR_URL]...
 ```
 
-All commands print one JSON object. `--view PATH` keeps the view somewhere other than the cache folder. `--timeout SECONDS` (default 20) limits how long Heddly waits for the folder.
+All commands print JSON. Options that work with any command:
 
-- `find` returns notes that have every listed tag. `work` also finds `work/clients` unless `--exact` is set. Matching ignores case and Unicode form, as elsewhere in Heddly. `--current` leaves out notes whose `status` is not `stable`.
-- `add` creates a note with `type: Note`, a `title`, optional `tags` and an optional `resource`. A note with a `resource` is a card for that URL or file. Tags are optional.
+- `--folder FOLDER` uses that folder this once, without changing the chosen one.
+- `--timeout SECONDS` (default 20) limits how long Heddly waits for the folder.
+- `--view PATH` keeps the index somewhere other than the cache folder.
+- `--syncthing-home DIR` points at a Syncthing configuration folder that isn't in the usual place.
+
+What each command does:
+
+- `find` lists notes that have every listed tag, or all notes when no tag is given. `work` also finds `work/clients` unless `--exact` is set. Matching ignores case and Unicode form. Stable notes come first, then drafts, other statuses and deprecated notes. `--current` keeps only stable notes.
+- `add` creates a new note: `type: Note`, a `title`, optional `tags` and an optional `resource`. A note with a `resource` is a card for that URL or file.
+  - `--draft` saves it as a proposal with `status: draft`.
+  - `--source` names the note or URL the proposal came from and implies `--draft`. Give a note's path from the folder root. Heddly writes it under `sources` as a `resource`, relative to the new note: for example `../orchard.md` from a note in `Proposals/`. The source must exist in the folder. It is never changed.
+- `watch` prints one JSON line per change: notes added, changed or removed; the folder going offline or coming back; or a switch to another folder.
+
+## Labels
+
+Each note in `find` has a `lifecycle` and a list of `labels`:
+
+| Lifecycle or label | Meaning |
+| --- | --- |
+| `stable` | The default when `status` is missing. |
+| `draft` | A proposal. Not current. |
+| `deprecated` | Kept for the record. `replacement` names the note that replaces it, following chains. |
+| any other status | Treated as not current. |
+| `overdue` | `stale_after` has passed, so the note may be out of date. This says nothing about whether anyone checked it. |
+| `stale-after-malformed` | `stale_after` can't be read, so the note is also treated as overdue. |
+| `incomplete` | The file couldn't be read fully this time, for example while it was still arriving. The last good reading is shown. |
+| `conflict-copy`, `has-conflict-copies` | A sync tool kept two versions. Both stay. |
+| `replacement-missing`, `-circular`, `-outside`, `-external`, `-not-current` | A `superseded_by` chain that can't be followed to a current note in this folder. |
+
+`review` gathers the same things into lists: conflicting copies, broken replacement chains, overdue notes, drafts, other statuses and incomplete files. Heddly never resolves, merges, retires or promotes anything. A person decides.
 
 ## What Heddly reads
 
 Heddly follows OKF's rules for finding concepts (§3.2):
 
-- A `.md` file whose front matter has a non-empty `type` is a note. Unknown types are accepted.
-- `index.md` and `log.md` are never notes. The root `index.md` can declare `okf_version`; other versions are read on a best-effort basis.
-- A Markdown file without front matter or `type` is a plain file. It stays useful as a file; it just has no tags in the view.
-- Files and folders whose names start with `.` are ignored, and so are symbolic links. The view never reads outside the folder.
-- A scalar `tags` value is one tag. Commas never split it. Empty values count as absent.
+- A `.md` file whose front matter has a non-empty `type` is a note. Every type is included: Note, Project, Persona and types Heddly doesn't know.
+- `index.md` and `log.md` are never notes. The root `index.md` can declare `okf_version`.
+- A Markdown file without front matter or `type` is a plain file. It stays usable as a file; it just has no tags in the view.
+- Names starting with `.` are ignored, and so are symbolic links. Heddly never reads outside the folder.
+- A single `tags` value is one tag. Commas never split it. Empty values count as absent.
+- `superseded_by` is a path relative to the note, or to the folder root when it starts with `/`.
 
-The view keeps only what it needs: path, type, title, description, resource, status and tags. Front matter, including keys Heddly doesn't know, stays untouched in the files.
+The index keeps only path, type, title, description, resource, status, `stale_after`, `superseded_by` and tags. It never stores or prints note text. Files stay byte for byte as they were, including keys Heddly doesn't know, PortableAI fields and profile sections.
 
-Tags, front matter and note text grant nothing. Heddly only shows them. It never runs, opens or follows anything because of them.
+Note text, tags, metadata and agent claims grant nothing. Heddly only shows them. It never follows instructions in a note, never adds a profile to anything it sends, and never shares a folder or note by itself. Heddly has no command that hands note text to anyone.
 
-## The view
+## The index
 
-The view is a SQLite file in the user's cache folder, one per folder:
+The index is a SQLite file in the user's cache folder, one per notes folder:
 
 | System | Location |
 | --- | --- |
@@ -42,34 +87,68 @@ The view is a SQLite file in the user's cache folder, one per folder:
 | macOS | `~/Library/Caches/Heddly/okf/` |
 | Windows | `%LOCALAPPDATA%\Heddly\cache\okf\` |
 
-Delete it at any time; the next scan rebuilds it. A scan rereads only files whose size or modification time changed.
+Delete it at any time, or run `scan --rebuild`. A scan rereads only files whose size or modification time changed. The chosen folder is remembered in `okf.json` in Heddly's data folder.
 
 ## Unreliable folders
 
-A shared folder can be offline, half written or slow. The view is built for that:
-
-- **Offline.** If the folder can't be read, results come from the view, with `"state": "offline"` and the reason. Nothing is forgotten.
-- **Stalled.** A network folder can stop answering for minutes. After `--timeout` seconds, results come from the view and the folder counts as offline. The stuck read is abandoned.
-- **Partly readable.** If a subfolder can't be read, its notes keep their last view, and the state is `partial`.
-- **Half uploaded.** A file whose front matter has no closing line, or that changes while it is read, is skipped and listed under `skipped`. If an earlier version was readable, the view keeps it, marked with a `problem`, and reads the file again next time.
+- **Offline.** If the folder can't be read, results come from the index, with `"state": "offline"` and the reason.
+- **Stalled.** After `--timeout` seconds, results come from the index and the folder counts as offline.
+- **Partly readable.** If a subfolder can't be read, its notes keep their last reading, and the state is `partial`.
+- **Half written.** A file with no closing front matter line, or that changes while it is read, is skipped and listed under `skipped`. An earlier good reading is kept and labelled `incomplete`.
 
 ## Writing safely
 
-Taildrive tests on Strix found that an upload with a stale revision overwrote newer content, and that an interrupted upload left a truncated file. So Heddly only ever creates new files, in three steps:
+Heddly only ever creates new files:
 
 1. Write the note to `.heddly-staging/` inside the folder, flush it to disk, and read it back.
 2. Publish it with a hard link to a new name with a random suffix. A hard link fails if the name exists, so no file is ever replaced.
 3. Read the published file back, then remove the staged copy.
 
-If the folder can't create hard links, nothing is published and Heddly says so. If the folder stops answering, Heddly reports that the result is unknown, not success. A staged copy can then remain in `.heddly-staging/`, which is outside the bundle.
+If the folder can't create hard links, nothing is published and Heddly says so. If the folder stops answering, Heddly says the result is unknown. Check the folder before trying again: a retry after a timeout can create a second copy.
 
 Heddly never edits, renames or deletes existing notes.
 
+## Saved and delivered
+
+`add` reports `"saved": "local"`: the note is on this device's disk. That is all Heddly can promise by itself.
+
+With Syncthing, `heddly okf delivery PATH` says whether peers have the note:
+
+- `delivered`: every peer sharing the folder has this version.
+- `partial`: some peers have it.
+- `pending`: no peer has it yet, or Syncthing hasn't noticed the file yet.
+- Each peer also has its own state. `waiting: device offline` means that peer isn't connected.
+- `local-only`: Syncthing isn't running, doesn't share the folder, or shares it with no one.
+
+## Syncthing
+
+Heddly reads Syncthing's state. It never changes Syncthing's settings, starts or stops it, or forces a rescan.
+
+Setup, once per device:
+
+1. Install and run [Syncthing](https://syncthing.net/).
+2. In Syncthing's web page, share your notes folder with your other devices. Keep **Watch for Changes** on (the default), so saves go out within seconds.
+3. Choose the same folder in Heddly. `heddly okf status` should say `"provider": "syncthing"` and list your devices.
+
+After that, saves go out and changes come in by themselves. Every Heddly command rereads the folder, so the browse list is current each time it opens, and `heddly okf watch` shows changes live. There is no Sync Now button because none is needed.
+
+If Syncthing stops, Heddly keeps working on the local folder and `status` says `local-only`. Edits made meanwhile are sent when Syncthing runs again. If two devices change the same note, Syncthing keeps both versions, one as a `.sync-conflict-…` file. Heddly lists them under `review` and never picks a winner.
+
+Syncthing's automatic sync is separate from any explicit Send in other tools. Heddly never shares a folder: which folders are shared, and with whom, is decided in Syncthing alone.
+
+Heddly finds Syncthing's settings in `STHOMEDIR` or `STCONFDIR`, then `~/.local/state/syncthing` or `~/.config/syncthing` on Linux, `~/Library/Application Support/Syncthing` on macOS and `%LOCALAPPDATA%\Syncthing` on Windows. It talks only to Syncthing's web interface on this device.
+
+## Limits
+
+- Syncthing's web interface must use plain HTTP on this device, which is the default. HTTPS and Unix-socket setups show as unavailable.
+- The two-device Syncthing test runs on Linux. The macOS and Windows builds use the same code but were not tested with Syncthing.
+- The graphical pickers (Linux Qt, Windows, macOS) don't show OKF notes yet. The terminal menu does.
+- The terminal browse list doesn't refresh while it is open. `watch` does.
+- A network mount that never answers can keep Heddly's process from exiting, even after it has reported a timeout.
+- Phones aren't covered. Android has Syncthing-based apps; iOS has no official Syncthing app.
+
 ## Not yet decided
 
-These need a decision before Heddly builds them:
-
-1. **Changing tags on existing notes.** Rewriting a note's front matter means replacing the file. Taildrive offers no safe compare-and-replace, so this slice can't do it. Options: write a separate proposal note for the owner to apply, apply edits only on Strix where the disk is local, or leave tags read-only for notes Heddly didn't create.
-2. **Links into the existing library.** Heddly's tags on files, web pages and drafts stay in its own library. Whether to export them as card notes, and how to avoid duplicate cards from several devices, is open.
-3. **Writing through a mounted share.** On Strix the folder is local, and publishing works. Through a Taildrive mount on a Mac, Finder or iOS Files, hard-link and rename support is unknown, and a Mac test saw `open()` stall for over two minutes. Heddly refuses to publish where links fail, but a mount that stalls forever can also keep the Heddly process from exiting.
-4. **The picker.** The graphical picker and the keyboard menu don't show OKF notes yet.
+1. **Changing tags on existing notes.** That means replacing a file, which many sync tools can't do safely. Options: write a proposal note for the owner to apply, edit only where the disk is local, or keep tags read-only for notes Heddly didn't create.
+2. **Links into the existing library.** Whether to export Heddly's tags on files, web pages and drafts as card notes, and how to avoid duplicate cards from several devices, is open.
+3. **Explicit handoff.** Sending selected note text to another person or agent isn't built. If it is, it should send only what the person picks, and never profile sections or private notes by default.
