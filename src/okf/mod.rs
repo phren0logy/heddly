@@ -26,9 +26,11 @@ use std::{
 use yaml_rust2::{Yaml, YamlLoader};
 
 pub mod browse;
+mod capture;
 mod review;
 pub mod syncthing;
 pub use review::Entry;
+use syncthing::merge;
 
 /// The OKF version this view was written against.
 pub const OKF_VERSION: &str = "0.3";
@@ -147,6 +149,10 @@ enum Action {
         /// Repeatable; implies --draft.
         #[arg(long = "source")]
         sources: Vec<String>,
+        /// Make a separate note even if the same add is still unconfirmed.
+        /// Without it, repeating an unconfirmed add retries it.
+        #[arg(long)]
+        new: bool,
     },
 }
 
@@ -313,6 +319,11 @@ impl Options {
                 out["state"] = json!(report.state);
                 out["reason"] = json!(report.reason);
                 out["skipped"] = json!(report.skipped);
+                let key = std::path::absolute(&folder)?.to_string_lossy().into_owned();
+                out["unconfirmed_adds"] = capture::open(&key)?
+                    .into_iter()
+                    .map(|c| json!({"capture": c.id, "path": c.path, "started": c.started}))
+                    .collect();
                 out
             }
             Action::Watch { interval } => return self.watch(*interval),
@@ -339,6 +350,7 @@ impl Options {
                 into,
                 draft,
                 sources,
+                new,
             } => {
                 let mut note = NewNote::new(title, resource.as_deref(), tags, text.as_deref())?;
                 if *draft || !sources.is_empty() {
@@ -347,17 +359,61 @@ impl Options {
                 let status = if note.draft { "draft" } else { "stable" };
                 let (title, tags) = (note.title.clone(), note.tags.clone());
                 let folder = self.folder()?;
-                let into = into.clone();
-                let path = bounded(secs, move || note.publish(&folder, into.as_deref()))
-                    .with_context(|| {
-                        format!(
-                            "the folder did not answer within {secs} s. The note may or may not \
-                             have been published; check the folder before trying again"
-                        )
-                    })??;
-                // Saved on this disk. Whether a sync tool has delivered it
-                // elsewhere is a separate question: see `heddly okf delivery`.
-                json!({"path": path, "title": title, "tags": tags, "status": status, "saved": "local"})
+                let dir = subfolder(into.as_deref())?;
+                let text = note.render(&dir)?;
+                let key = std::path::absolute(&folder)?.to_string_lossy().into_owned();
+                let hash = hex(&Sha256::digest(text.as_bytes()));
+                let (capture, retry) =
+                    capture::begin(&key, &hash, *new, || join(&dir, &note.file_name()))?;
+                let id = capture.id.clone();
+                let base = json!({"title": title, "tags": tags, "status": status});
+                let result = bounded(secs, move || {
+                    note.publish_at(&folder, &dir, &capture.path, &text, &capture.id)
+                });
+                let unconfirmed = |reason: String| -> Result<serde_json::Value> {
+                    let path = capture::get(&id)?.map(|c| c.path);
+                    Ok(merge(
+                        base.clone(),
+                        json!({
+                            "path": path, "saved": "unknown", "capture": id, "reason": reason,
+                            "next": "Check later, or run the same add again: Heddly finishes or \
+                                     confirms this note instead of making a copy. Add --new for a \
+                                     deliberate second copy."
+                        }),
+                    ))
+                };
+                let out = match result {
+                    None => unconfirmed(format!("the folder did not answer within {secs} s"))?,
+                    Some(Err(e)) if e.downcast_ref::<Unconfirmed>().is_some() => {
+                        unconfirmed(format!("{e:#}"))?
+                    }
+                    Some(Err(e)) => {
+                        // Nothing was written, so there is nothing to retry.
+                        capture::finish(&id)?;
+                        return Err(e);
+                    }
+                    Some(Ok((path, already))) => {
+                        capture::finish(&id)?;
+                        // Saved on this disk. Whether a sync tool has delivered
+                        // it elsewhere is a separate question: see `delivery`.
+                        let mut out = merge(base, json!({"path": path, "saved": "local"}));
+                        if retry {
+                            out["retried"] = json!(true);
+                        }
+                        if already {
+                            out["note"] = json!(
+                                "an earlier, unconfirmed add of this note had already landed"
+                            );
+                        }
+                        out
+                    }
+                };
+                println!("{}", serde_json::to_string(&out)?);
+                if out["saved"] == "unknown" {
+                    // EX_TEMPFAIL: not an error, not a success either.
+                    std::process::exit(75);
+                }
+                return Ok(());
             }
         };
         println!("{}", serde_json::to_string(&out)?);
@@ -1271,20 +1327,30 @@ impl NewNote {
         format!("{slug}-{}.md", &id[..8])
     }
 
-    /// Write the note into `folder`. Returns its path inside the folder.
+    /// Write the note into `folder` under a new name. Returns its path
+    /// inside the folder.
+    #[cfg(test)]
     pub fn publish(&self, folder: &Path, into: Option<&str>) -> Result<String> {
-        let dir = match into.map(|s| s.trim_matches('/')).filter(|s| !s.is_empty()) {
-            None => String::new(),
-            Some(sub) => {
-                ensure!(
-                    sub.split('/')
-                        .all(|p| !p.is_empty() && p != ".." && !p.starts_with('.')),
-                    "--into must be a plain subfolder"
-                );
-                sub.to_owned()
-            }
-        };
-        let target_dir = folder.join(&dir);
+        let dir = subfolder(into)?;
+        let text = self.render(&dir)?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let first = join(&dir, &self.file_name());
+        Ok(self.publish_at(folder, &dir, &first, &text, &id)?.0)
+    }
+
+    /// Write the note's `text` to `rel`, or confirm that an earlier attempt
+    /// already did. If `rel` holds anything else, that file is left alone
+    /// and the note goes to a new name. Returns the path and whether the
+    /// note was already there.
+    fn publish_at(
+        &self,
+        folder: &Path,
+        dir: &str,
+        rel: &str,
+        text: &str,
+        capture: &str,
+    ) -> Result<(String, bool)> {
+        let target_dir = folder.join(dir);
         ensure!(
             fs::metadata(&target_dir).is_ok_and(|m| m.is_dir()),
             "{} is unavailable; nothing was written",
@@ -1296,41 +1362,103 @@ impl NewNote {
                 "source {source} is not a file in the folder; nothing was written"
             );
         }
-        let text = self.render(&dir)?;
-        for _ in 0..3 {
-            let name = self.file_name();
-            match publish_new(folder, &target_dir.join(&name), text.as_bytes()) {
-                Ok(()) => {
-                    return Ok(if dir.is_empty() {
-                        name
-                    } else {
-                        format!("{dir}/{name}")
-                    });
-                }
-                Err(e)
-                    if e.downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists) =>
-                {
+        clean_staging(folder, capture);
+        let mut rel = rel.to_owned();
+        for _ in 0..4 {
+            let dest = folder.join(&rel);
+            match fs::read(&dest) {
+                Ok(bytes) if bytes == text.as_bytes() => return Ok((rel, true)),
+                Ok(_) => {
+                    // Someone else's file. Never touch it; pick a new name.
+                    rel = join(dir, &self.file_name());
+                    capture::moved(capture, &rel)?;
                     continue;
                 }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e)
+                        .with_context(|| format!("cannot check {}; nothing was written", rel));
+                }
+            }
+            match publish_new(folder, &dest, text.as_bytes(), capture) {
+                Ok(()) => return Ok((rel, false)),
+                // Something landed there meanwhile: look again.
+                Err(e)
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists) => {}
                 Err(e) => return Err(e),
             }
         }
-        bail!("could not find an unused file name")
+        bail!("could not find an unused file name; nothing was written")
     }
+}
+
+/// The subfolder given with `--into`, checked. "" for the folder root.
+fn subfolder(into: Option<&str>) -> Result<String> {
+    match into.map(|s| s.trim_matches('/')).filter(|s| !s.is_empty()) {
+        None => Ok(String::new()),
+        Some(sub) => {
+            ensure!(
+                sub.split('/')
+                    .all(|p| !p.is_empty() && p != ".." && !p.starts_with('.')),
+                "--into must be a plain subfolder"
+            );
+            Ok(sub.to_owned())
+        }
+    }
+}
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// A note was linked into place but couldn't be confirmed.
+#[derive(Debug)]
+struct Unconfirmed(String);
+impl std::fmt::Display for Unconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unconfirmed {}
+
+/// Remove staged copies an earlier, abandoned attempt of this add left.
+fn clean_staging(folder: &Path, capture: &str) {
+    let staging = folder.join(STAGING);
+    let Ok(entries) = fs::read_dir(&staging) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(&format!("{capture}-")))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    // Only succeeds once empty, so other attempts' copies are untouched.
+    let _ = fs::remove_dir(&staging);
 }
 
 /// Stage `bytes` under the folder's staging directory, check them, then link
 /// the staged file to `dest`. Linking fails if `dest` exists, so an existing
 /// file is never replaced. Where links are unsupported, nothing is published.
-fn publish_new(folder: &Path, dest: &Path, bytes: &[u8]) -> Result<()> {
+fn publish_new(folder: &Path, dest: &Path, bytes: &[u8], capture: &str) -> Result<()> {
     let staging = folder.join(STAGING);
     match fs::create_dir(&staging) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e).context("cannot create the staging folder; nothing was written"),
     }
-    let staged = staging.join(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    let staged = staging.join(format!(
+        "{capture}-{}.tmp",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
     let result = (|| -> Result<()> {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -1343,6 +1471,13 @@ fn publish_new(folder: &Path, dest: &Path, bytes: &[u8]) -> Result<()> {
             fs::read(&staged)? == bytes,
             "the staged copy did not verify; nothing was published"
         );
+        // Tests only: imitate a folder that stops answering mid-write.
+        if let Some(ms) = std::env::var("HEDDLY_OKF_TEST_STALL_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         if let Err(e) = fs::hard_link(&staged, dest) {
             if e.kind() == ErrorKind::AlreadyExists {
                 return Err(e.into());
@@ -1352,11 +1487,13 @@ fn publish_new(folder: &Path, dest: &Path, bytes: &[u8]) -> Result<()> {
             ));
         }
         sync_dir(dest.parent().unwrap_or(folder));
-        ensure!(
-            fs::read(dest)? == bytes,
-            "{} was published but does not read back as written",
-            dest.display()
-        );
+        if fs::read(dest).ok().as_deref() != Some(bytes) {
+            return Err(Unconfirmed(format!(
+                "{} was linked into place but does not read back as written",
+                dest.display()
+            ))
+            .into());
+        }
         Ok(())
     })();
     let _ = fs::remove_file(&staged);
@@ -1626,7 +1763,7 @@ mod tests {
         // Publishing onto an existing name fails and leaves it untouched.
         let existing = folder.join("taken.md");
         fs::write(&existing, "original").unwrap();
-        let err = publish_new(&folder, &existing, b"new").unwrap_err();
+        let err = publish_new(&folder, &existing, b"new", "t").unwrap_err();
         assert!(
             err.downcast_ref::<std::io::Error>()
                 .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists)

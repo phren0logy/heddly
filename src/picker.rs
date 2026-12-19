@@ -15,6 +15,8 @@ use crossterm::{
 use std::{
     collections::HashSet,
     io::{self, IsTerminal, Write},
+    sync::mpsc::{Receiver, TryRecvError},
+    time::Duration,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -59,6 +61,42 @@ pub fn choose(title: &str, rows: &[String]) -> Result<Option<usize>> {
         vec![],
     );
     ui.run(title, |_| Ok(()))
+}
+
+/// An update for a live list.
+pub enum Live {
+    /// Replace the title and rows. Each row is (id, text).
+    Rows {
+        title: String,
+        rows: Vec<(String, String)>,
+    },
+    /// Close the list with this message.
+    End(String),
+}
+
+pub enum Picked {
+    Id(String),
+    Cancelled,
+    Ended(String),
+}
+
+/// Choose one row from a list that `updates` keeps current. The highlighted
+/// row follows its id across updates.
+pub fn choose_live(
+    title: &str,
+    rows: Vec<(String, String)>,
+    updates: Receiver<Live>,
+) -> Result<Picked> {
+    let mut ui = Picker::new(Mode::Choose, vec![], vec![]);
+    ui.replace(rows);
+    ui.updates = Some(updates);
+    Ok(match ui.run(title, |_| Ok(()))? {
+        Some(i) => Picked::Id(ui.entries[i].id.clone()),
+        None => match ui.ended.take() {
+            Some(message) => Picked::Ended(message),
+            None => Picked::Cancelled,
+        },
+    })
 }
 
 struct Screen;
@@ -119,6 +157,8 @@ enum Action {
 struct Entry {
     text: String,
     key: String,
+    /// What the row stands for, such as a note's path. Its text otherwise.
+    id: String,
     native: bool,
 }
 impl Entry {
@@ -126,6 +166,7 @@ impl Entry {
         Self {
             text: name.to_owned(),
             key: lookup(name),
+            id: name.to_owned(),
             native,
         }
     }
@@ -140,6 +181,12 @@ struct Picker {
     focus: Focus,
     index: usize,
     error: Option<String>,
+    /// Live lists only: where updates come from, and why the list closed.
+    updates: Option<Receiver<Live>>,
+    ended: Option<String>,
+    /// The row under Enter changed since the last key press.
+    moved: bool,
+    title: Option<String>,
 }
 
 impl Picker {
@@ -153,7 +200,81 @@ impl Picker {
             focus: Focus::Field,
             index: 0,
             error: None,
+            updates: None,
+            ended: None,
+            moved: false,
+            title: None,
         }
+    }
+
+    /// The id Enter would choose right now, if any.
+    fn target_id(&self) -> Option<&str> {
+        self.visible
+            .get(self.index)
+            .map(|&i| self.entries[i].id.as_str())
+    }
+
+    /// Swap in new rows, keeping the typed filter and the highlighted id.
+    fn replace(&mut self, rows: Vec<(String, String)>) {
+        let before = self.target_id().map(str::to_owned);
+        self.entries = rows
+            .into_iter()
+            .map(|(id, text)| Entry {
+                key: lookup(&text),
+                text,
+                id,
+                native: false,
+            })
+            .collect();
+        let needle = lookup(self.query.trim());
+        self.visible = (0..self.entries.len())
+            .filter(|&i| self.entries[i].key.contains(&needle))
+            .collect();
+        match before
+            .as_deref()
+            .and_then(|id| self.visible.iter().position(|&i| self.entries[i].id == id))
+        {
+            Some(p) => self.index = p,
+            None => {
+                self.index = 0;
+                if self.visible.is_empty() {
+                    self.focus = Focus::Field;
+                }
+                if before.is_some() {
+                    // Never let an update turn a press of Enter into a
+                    // different choice than the one on screen.
+                    self.moved = true;
+                    self.error = Some("The list changed · check the highlighted note".into());
+                }
+            }
+        }
+    }
+
+    /// Apply waiting updates. Returns false once the list should close.
+    fn poll_updates(&mut self) -> bool {
+        let Some(rx) = &self.updates else {
+            return true;
+        };
+        let mut latest = None;
+        loop {
+            match rx.try_recv() {
+                Ok(Live::End(message)) => {
+                    self.ended = Some(message);
+                    return false;
+                }
+                Ok(rows) => latest = Some(rows),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.updates = None;
+                    break;
+                }
+            }
+        }
+        if let Some(Live::Rows { title, rows }) = latest {
+            self.title = Some(title);
+            self.replace(rows);
+        }
+        true
     }
 
     fn tags(mode: Mode, selected: &[String], suggestions: &[String], native: &[String]) -> Self {
@@ -233,6 +354,7 @@ impl Picker {
     fn key(&mut self, key: KeyEvent) -> Result<Action> {
         use KeyCode::*;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let moved = std::mem::take(&mut self.moved);
         self.error = None;
         match key.code {
             Char('c') if ctrl => return Ok(Action::Cancel),
@@ -261,6 +383,9 @@ impl Picker {
             Enter | Char(' ') if self.focus == Focus::Cancel => return Ok(Action::Cancel),
             Enter | Char(' ') if self.focus == Focus::Action => return self.submit(),
             Enter if self.mode == Mode::Target => return self.submit(),
+            Enter if self.mode == Mode::Choose && moved => {
+                self.error = Some("The list changed · press Enter again to open this note".into());
+            }
             Enter if self.mode == Mode::Choose => {
                 if let Some(&id) = self.visible.get(self.index) {
                     return Ok(Action::Choose(id));
@@ -305,7 +430,14 @@ impl Picker {
     ) -> Result<Option<usize>> {
         let _screen = Screen::enter()?;
         loop {
-            self.draw(&mut io::stderr().lock(), title, terminal::size()?)?;
+            if !self.poll_updates() {
+                return Ok(None);
+            }
+            let shown = self.title.clone().unwrap_or_else(|| title.to_owned());
+            self.draw(&mut io::stderr().lock(), &shown, terminal::size()?)?;
+            if self.updates.is_some() && !event::poll(Duration::from_millis(250))? {
+                continue;
+            }
             match event::read()? {
                 Event::Key(k) if k.kind != KeyEventKind::Release => match self.key(k) {
                     Ok(Action::Cancel) => return Ok(None),
@@ -613,6 +745,71 @@ mod tests {
         assert_eq!(press(&mut ui, Enter), Action::Continue);
         press(&mut ui, BackTab);
         assert_eq!(press(&mut ui, Enter), Action::Cancel);
+    }
+
+    #[test]
+    fn live_updates_follow_the_highlighted_note_and_never_switch_a_choice() {
+        let rows = |ids: &[&str]| -> Vec<(String, String)> {
+            ids.iter()
+                .map(|id| (id.to_string(), format!("Title · {id}")))
+                .collect()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut ui = Picker::new(Mode::Choose, vec![], vec![]);
+        ui.replace(rows(&["a.md", "b.md", "c.md"]));
+        ui.updates = Some(rx);
+        press(&mut ui, Down);
+        assert_eq!(ui.target_id(), Some("b.md"));
+        // A new note arrives above it: the highlight stays on b.md.
+        tx.send(Live::Rows {
+            title: "t2".into(),
+            rows: rows(&["0.md", "a.md", "b.md", "c.md"]),
+        })
+        .unwrap();
+        assert!(ui.poll_updates());
+        assert_eq!(
+            (ui.target_id(), ui.title.as_deref()),
+            (Some("b.md"), Some("t2"))
+        );
+        assert_eq!(press(&mut ui, Enter), Action::Choose(2));
+        // The typed filter survives updates.
+        type_text(&mut ui, "c.md");
+        tx.send(Live::Rows {
+            title: "t3".into(),
+            rows: rows(&["a.md", "c.md", "d.md"]),
+        })
+        .unwrap();
+        assert!(ui.poll_updates());
+        assert_eq!(ui.visible.len(), 1);
+        assert_eq!(ui.target_id(), Some("c.md"));
+        // The highlighted note disappears: the first Enter only warns.
+        tx.send(Live::Rows {
+            title: "t4".into(),
+            rows: rows(&["a.md", "d.md"]),
+        })
+        .unwrap();
+        assert!(ui.poll_updates());
+        assert!(ui.visible.is_empty());
+        press(&mut ui, Backspace);
+        press(&mut ui, Backspace);
+        press(&mut ui, Backspace);
+        press(&mut ui, Backspace);
+        assert_eq!(ui.target_id(), Some("a.md"));
+        press(&mut ui, Down);
+        assert_eq!(ui.target_id(), Some("d.md"));
+        tx.send(Live::Rows {
+            title: "t5".into(),
+            rows: rows(&["a.md", "e.md"]),
+        })
+        .unwrap();
+        assert!(ui.poll_updates());
+        assert_eq!(press(&mut ui, Enter), Action::Continue);
+        assert!(ui.error.as_deref().unwrap().contains("changed"));
+        assert_eq!(press(&mut ui, Enter), Action::Choose(0));
+        // A folder switch closes the list.
+        tx.send(Live::End("folder changed".into())).unwrap();
+        assert!(!ui.poll_updates());
+        assert_eq!(ui.ended.as_deref(), Some("folder changed"));
     }
 
     #[test]

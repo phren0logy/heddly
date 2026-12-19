@@ -495,3 +495,158 @@ fn watch_shows_incoming_changes_and_collection_switches_without_leaks() {
     write(&starter.join("first.md"), "---\ntype: Note\n---\n");
     w.until(|v| v["event"] == "added" && v["path"] == "first.md");
 }
+
+/// Run `add` and return (exit code, JSON).
+fn add(env: &Env, stall_ms: Option<u64>, args: &[&str]) -> (i32, Value) {
+    let mut cmd = env.cmd();
+    cmd.args(["--timeout", "1", "add"]).args(args);
+    if let Some(ms) = stall_ms {
+        cmd.env("HEDDLY_OKF_TEST_STALL_MS", ms.to_string());
+    }
+    let out = cmd.output().unwrap();
+    let code = out.status.code().unwrap();
+    assert!(
+        code == 0 || code == 75,
+        "{args:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (code, serde_json::from_slice(&out.stdout).unwrap())
+}
+
+fn notes_titled(folder: &Path, title: &str) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(folder)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            fs::read_to_string(e.path()).is_ok_and(|t| t.contains(&format!("title: \"{title}\"")))
+        })
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Imitate a slow folder finishing an abandoned write: link the staged copy
+/// into place, as the earlier attempt would have.
+fn land_late(folder: &Path, capture: &str, path: &str) {
+    let staged = fs::read_dir(folder.join(".heddly-staging"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with(capture))
+        .expect("the abandoned attempt left its staged copy");
+    fs::hard_link(staged.path(), folder.join(path)).unwrap();
+}
+
+#[test]
+fn unconfirmed_adds_are_retried_without_duplicates() {
+    let env = Env::new();
+    let folder = env.path("Personal");
+    fixture(&folder);
+    env.okf(&["use", folder.to_str().unwrap()]);
+    let args = [
+        "--title",
+        "Ladder",
+        "--tag",
+        "garden",
+        "--text",
+        "Borrowed.",
+    ];
+
+    // 1. The folder stalls: the result is unknown, not success or failure.
+    let (code, first) = add(&env, Some(4000), &args);
+    assert_eq!((code, first["saved"].as_str()), (75, Some("unknown")));
+    let (capture, path) = (
+        first["capture"].as_str().unwrap().to_owned(),
+        first["path"].as_str().unwrap().to_owned(),
+    );
+    assert!(!folder.join(&path).exists());
+    let review = env.okf(&["review"]);
+    assert_eq!(review["unconfirmed_adds"][0]["path"], path.as_str());
+    // 2. The write lands late. Retrying confirms it rather than copying it.
+    land_late(&folder, &capture, &path);
+    let (code, retry) = add(&env, None, &args);
+    assert_eq!((code, retry["saved"].as_str()), (0, Some("local")));
+    assert_eq!(retry["path"], path.as_str());
+    assert_eq!(retry["retried"], true);
+    assert!(retry["note"].as_str().unwrap().contains("already landed"));
+    assert_eq!(notes_titled(&folder, "Ladder"), std::slice::from_ref(&path));
+    assert!(
+        !folder.join(".heddly-staging").exists(),
+        "leftovers cleaned"
+    );
+    assert!(
+        env.okf(&["review"])["unconfirmed_adds"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // 3. A deliberate second identical capture is a separate note.
+    let (_, again) = add(&env, None, &args);
+    assert_ne!(again["path"], path.as_str());
+    assert_eq!(notes_titled(&folder, "Ladder").len(), 2);
+
+    // 4. Stalls twice, then the retry writes it, under the first name.
+    let args = ["--title", "Hose", "--text", "Coiled."];
+    let (_, first) = add(&env, Some(4000), &args);
+    let path = first["path"].as_str().unwrap().to_owned();
+    let (code, second) = add(&env, Some(4000), &args);
+    assert_eq!(code, 75);
+    assert_eq!(
+        (second["capture"].clone(), second["path"].as_str()),
+        (first["capture"].clone(), Some(path.as_str()))
+    );
+    // --new is a deliberate copy and leaves the unconfirmed add open.
+    let (code, extra) = add(
+        &env,
+        None,
+        &["--title", "Hose", "--text", "Coiled.", "--new"],
+    );
+    assert_eq!(code, 0);
+    assert_ne!(extra["path"], path.as_str());
+    let (code, done) = add(&env, None, &args);
+    assert_eq!((code, done["path"].as_str()), (0, Some(path.as_str())));
+    assert!(done.get("note").is_none(), "written by the retry itself");
+    assert_eq!(notes_titled(&folder, "Hose").len(), 2);
+
+    // 5. Something else took the intended name: it is never overwritten.
+    let args = ["--title", "Rake", "--text", "Rusty."];
+    let (_, first) = add(&env, Some(4000), &args);
+    let path = first["path"].as_str().unwrap().to_owned();
+    write(&folder.join(&path), "someone else's file\n");
+    let (code, retry) = add(&env, None, &args);
+    assert_eq!(code, 0);
+    assert_ne!(retry["path"], path.as_str());
+    assert_eq!(
+        fs::read_to_string(folder.join(&path)).unwrap(),
+        "someone else's file\n"
+    );
+    assert_eq!(notes_titled(&folder, "Rake").len(), 1);
+
+    // 6. Another folder never picks up this folder's unconfirmed add.
+    let other = env.path("Other");
+    fs::create_dir(&other).unwrap();
+    let (_, pending) = add(&env, Some(4000), &["--title", "Shears"]);
+    let (_, elsewhere) = add(
+        &env,
+        None,
+        &["--folder", other.to_str().unwrap(), "--title", "Shears"],
+    );
+    assert_eq!(
+        notes_titled(&other, "Shears"),
+        [elsewhere["path"].as_str().unwrap()]
+    );
+    assert_ne!(pending["capture"], elsewhere["capture"]);
+    // A failed add (missing source) leaves nothing to retry.
+    assert!(
+        env.fails(&["add", "--title", "X", "--source", "gone.md"])
+            .contains("nothing was written")
+    );
+    assert_eq!(
+        env.okf(&["review"])["unconfirmed_adds"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

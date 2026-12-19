@@ -26,7 +26,7 @@ heddly okf watch [--interval SECONDS]     # follow changes as they happen
 heddly okf status                         # local only, or Syncthing and its peers
 heddly okf delivery PATH                  # saved here; delivered to peers?
 heddly okf add --title T [--resource URL] [--tag T]... [--text TEXT] [--into SUBFOLDER]
-               [--draft] [--source PATH_OR_URL]...
+               [--draft] [--source PATH_OR_URL]... [--new]
 ```
 
 All commands print JSON. Options that work with any command:
@@ -104,7 +104,20 @@ Heddly only ever creates new files:
 2. Publish it with a hard link to a new name with a random suffix. A hard link fails if the name exists, so no file is ever replaced.
 3. Read the published file back, then remove the staged copy.
 
-If the folder can't create hard links, nothing is published and Heddly says so. If the folder stops answering, Heddly says the result is unknown. Check the folder before trying again: a retry after a timeout can create a second copy.
+If the folder can't create hard links, nothing is published and Heddly says so.
+
+### Retrying an unconfirmed add
+
+If the folder stops answering, `add` prints `"saved": "unknown"` with the intended `path` and a `capture` id, and exits with code 75. The note may still land later. Run the same `add` again, at any time within 24 hours:
+
+- If the note has landed, Heddly confirms it (`"retried": true`) and writes nothing new.
+- If it hasn't, Heddly writes it under the same name. A late copy and the retry can't both land, because publishing never replaces a file.
+- If something else now has that name, Heddly leaves it alone and uses a new name.
+- If the folder is still stalled, the result is unknown again, with the same capture id.
+
+To do this, Heddly records each add before writing it, in `okf-captures.json` next to `okf.json`: the folder, the intended path and a hash of the note's bytes, never its text. The record goes away once the note is confirmed or known not to be written. `review` lists open records under `unconfirmed_adds`.
+
+Adds that succeed leave no record, so saving the same note twice on purpose makes two notes. `--new` makes a separate note even while an identical add is unconfirmed.
 
 Heddly never edits, renames or deletes existing notes.
 
@@ -130,7 +143,7 @@ Setup, once per device:
 2. In Syncthing's web page, share your notes folder with your other devices. Keep **Watch for Changes** on (the default), so saves go out within seconds.
 3. Choose the same folder in Heddly. `heddly okf status` should say `"provider": "syncthing"` and list your devices.
 
-After that, saves go out and changes come in by themselves. Every Heddly command rereads the folder, so the browse list is current each time it opens, and `heddly okf watch` shows changes live. There is no Sync Now button because none is needed.
+After that, saves go out and changes come in by themselves. While the browse list is open, Heddly rereads the folder every 2 seconds and updates the list. The highlight stays on the same note. If an update moves or removes the highlighted note, the next Enter only warns, so it never opens a different note than the one shown. If another folder is chosen meanwhile, the list closes instead of mixing collections. `heddly okf watch` shows changes as JSON lines. There is no Sync Now button because none is needed.
 
 If Syncthing stops, Heddly keeps working on the local folder and `status` says `local-only`. Edits made meanwhile are sent when Syncthing runs again. If two devices change the same note, Syncthing keeps both versions, one as a `.sync-conflict-…` file. Heddly lists them under `review` and never picks a winner.
 
@@ -143,7 +156,6 @@ Heddly finds Syncthing's settings in `STHOMEDIR` or `STCONFDIR`, then `~/.local/
 - Syncthing's web interface must use plain HTTP on this device, which is the default. HTTPS and Unix-socket setups show as unavailable.
 - The two-device Syncthing test runs on Linux. The macOS and Windows builds use the same code but were not tested with Syncthing.
 - The graphical pickers (Linux Qt, Windows, macOS) don't show OKF notes yet. The terminal menu does.
-- The terminal browse list doesn't refresh while it is open. `watch` does.
 - A network mount that never answers can keep Heddly's process from exiting, even after it has reported a timeout.
 - Phones aren't covered. Android has Syncthing-based apps; iOS has no official Syncthing app.
 
