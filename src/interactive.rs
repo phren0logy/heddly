@@ -247,6 +247,18 @@ fn launch(hit: &Hit) -> Result<()> {
     }
 }
 
+/// Open a local file or web address with the desktop's default app.
+pub(crate) fn open_path(target: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        crate::windows::open(target)
+    }
+    #[cfg(unix)]
+    {
+        open_desktop(target)
+    }
+}
+
 #[cfg(unix)]
 fn open_desktop(target: &str) -> Result<()> {
     let result = Command::new(if cfg!(target_os = "macos") {
@@ -349,22 +361,28 @@ pub fn menu(db: &mut Library, path: &Path) -> Result<()> {
         "Tag a Dashtext draft",
         "Copy file path for Open",
         "Copy folder path for Save As",
+        "Browse notes folder",
+        "Choose notes folder",
     ]
     .map(str::to_owned);
     // Host-only Draft and clipboard helpers are unavailable in the sandbox.
-    let available = if crate::flatpak() {
-        &options[..3]
+    let available: Vec<String> = if crate::flatpak() {
+        options[..3].iter().chain(&options[6..]).cloned().collect()
     } else {
-        &options[..]
+        options.to_vec()
     };
     loop {
-        let result = match picker::choose("Heddly · Only here", available)? {
+        let choice = picker::choose("Heddly · Only here", &available)?
+            .and_then(|i| options.iter().position(|o| *o == available[i]));
+        let result = match choice {
             Some(0) => prompt(db, path, None),
             Some(1) => browse(db, path, false, false),
             Some(2) => browse(db, path, false, true),
             Some(3) => draft(db, path, None),
             Some(4) => copy_location(db, false),
             Some(5) => copy_location(db, true),
+            Some(6) => crate::okf::browse::browse(),
+            Some(7) => crate::okf::browse::choose_folder().map(|_| ()),
             _ => return Ok(()),
         };
         match result {

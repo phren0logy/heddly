@@ -1,0 +1,497 @@
+//! Portable Context Pilot 01: an OKF notes folder in the normal workflow.
+//! Every test uses synthetic notes in temporary folders, with Heddly's
+//! settings and cache redirected there too.
+use serde_json::Value;
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    time::Duration,
+};
+use tempfile::TempDir;
+
+struct Env {
+    dir: TempDir,
+}
+
+impl Env {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("home")).unwrap();
+        Self { dir }
+    }
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.path().join(rel)
+    }
+    fn cmd(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_heddly"));
+        let home = self.path("home");
+        c.arg("okf")
+            .env("HEDDLY_OKF_CONFIG", self.path("home/okf.json"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("HOME", &home)
+            .env("LOCALAPPDATA", &home)
+            .arg("--syncthing-home")
+            .arg(self.path("no-syncthing"));
+        c
+    }
+    fn okf(&self, args: &[&str]) -> Value {
+        let out = self.cmd().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn fails(&self, args: &[&str]) -> String {
+        let out = self.cmd().args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?} should fail");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+    fn caches(&self) -> usize {
+        fs::read_dir(self.path("home/cache/heddly/okf"))
+            .map(|d| {
+                d.filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|x| x == "sqlite")
+                })
+                .count()
+            })
+            .unwrap_or(0)
+    }
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// A PortableAI v0.3 persona that is also an OKF concept, with a profile
+/// section, an unknown key and a private reminder that must never leave.
+const KIT: &str = "---\nstandard: PortableAI\ndocument_type: persona\nspec_version: \"0.3\"\ndocument_name: Kit\ntype: Persona\ntitle: Kit\ntags: [persona]\nx-pilot-id: kit-01\n---\n# Kit\n\n## Preferences\n\nShort answers, metric units.\n\n## Private\n\nReminder: take the umbrella on Thursday.\n";
+const ORCHARD: &str = "---\nstandard: PortableAI\ndocument_type: software-project\nspec_version: \"0.3\"\ndocument_name: Orchard\ntype: Project\ntitle: Orchard\ntags: [sync, orchard]\n---\n# Orchard\n\nSync requires explicit Send after reconnect.\n";
+/// Words from note bodies. None may appear in anything Heddly prints.
+const BODY_WORDS: [&str; 4] = ["umbrella", "metric units", "explicit Send", "was automatic"];
+
+/// The pilot's personal example, synthesized, plus the empty Starter folder.
+fn fixture(root: &Path) {
+    write(
+        &root.join("index.md"),
+        "---\nokf_version: \"0.3\"\ntitle: Personal\n---\n# Notes\n",
+    );
+    write(&root.join("orchard.md"), ORCHARD);
+    write(
+        &root.join("old.md"),
+        "---\ntype: Project\ntitle: Orchard (old)\nstatus: deprecated\nsuperseded_by: orchard.md\ntags: [sync, orchard]\n---\nSync was automatic.\n",
+    );
+    write(
+        &root.join("trial.md"),
+        "---\ntype: Note\ntitle: Trial\nstatus: draft\nstale_after: 2026-12-18T00:00:00Z\ntags: [trial]\n---\n",
+    );
+    write(&root.join("kit.md"), KIT);
+}
+
+fn paths(v: &Value) -> Vec<String> {
+    v["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["path"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn note<'a>(v: &'a Value, path: &str) -> &'a Value {
+    v["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["path"] == path)
+        .unwrap_or_else(|| panic!("{path} not in {v}"))
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            fs::create_dir_all(&dest).unwrap();
+            copy_dir(&entry.path(), &dest);
+        } else {
+            fs::create_dir_all(to).unwrap();
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+#[test]
+fn choose_browse_and_review_the_pilot_collection() {
+    let env = Env::new();
+    let personal = env.path("Personal");
+    let starter = env.path("Starter");
+    fixture(&personal);
+    write(
+        &starter.join("index.md"),
+        "---\nokf_version: \"0.3\"\n---\n",
+    );
+
+    assert!(env.fails(&["find"]).contains("heddly okf use"));
+    let chosen = env.okf(&["use", personal.to_str().unwrap()]);
+    assert_eq!(
+        (chosen["notes"].as_i64(), chosen["okf_version"].as_str()),
+        (Some(4), Some("0.3"))
+    );
+    assert_eq!(env.okf(&["use"])["folder"], personal.to_str().unwrap());
+
+    // Everything, stable first, labelled.
+    let all = env.okf(&["find"]);
+    assert_eq!(all["state"], "online");
+    assert_eq!(paths(&all), ["kit.md", "orchard.md", "trial.md", "old.md"]);
+    let trial = note(&all, "trial.md");
+    assert_eq!(trial["lifecycle"], "draft");
+    assert_eq!(trial["labels"], serde_json::json!(["overdue"]));
+    let old = note(&all, "old.md");
+    assert_eq!(
+        (old["lifecycle"].as_str(), old["replacement"].as_str()),
+        (Some("deprecated"), Some("orchard.md"))
+    );
+    assert_eq!(note(&all, "kit.md")["type"], "Persona");
+    assert_eq!(note(&all, "orchard.md")["type"], "Project");
+    assert_eq!(
+        paths(&env.okf(&["find", "--current"])),
+        ["kit.md", "orchard.md"]
+    );
+    assert_eq!(paths(&env.okf(&["find", "SYNC"])), ["orchard.md", "old.md"]);
+    assert_eq!(
+        paths(&env.okf(&["find", "sync", "--current"])),
+        ["orchard.md"]
+    );
+
+    let review = env.okf(&["review"]);
+    assert_eq!(review["overdue"][0]["path"], "trial.md");
+    assert_eq!(review["drafts"], serde_json::json!(["trial.md"]));
+    assert!(review["replacements"].as_array().unwrap().is_empty());
+    assert!(review["conflicts"].as_array().unwrap().is_empty());
+    // Note text is never printed: not Kit's private reminder, not any body.
+    let outputs = [&all, &review, &env.okf(&["tags"]), &env.okf(&["scan"])];
+    for out in outputs {
+        for word in BODY_WORDS {
+            assert!(!out.to_string().contains(word), "{word} leaked");
+        }
+    }
+
+    // Switching collections never shows the old folder's notes.
+    let empty = env.okf(&["use", starter.to_str().unwrap()]);
+    assert_eq!(empty["notes"], 0);
+    assert!(paths(&env.okf(&["find"])).is_empty());
+    assert!(env.okf(&["tags"])["tags"].as_array().unwrap().is_empty());
+    assert!(paths(&env.okf(&["find", "--cached"])).is_empty());
+    env.okf(&["use", personal.to_str().unwrap()]);
+    assert_eq!(paths(&env.okf(&["find", "--cached"])).len(), 4);
+    assert_eq!(env.caches(), 2, "one index per folder");
+
+    // Reading never changed a file: profile sections, unknown keys and all.
+    assert_eq!(fs::read_to_string(personal.join("kit.md")).unwrap(), KIT);
+    assert_eq!(
+        fs::read_to_string(personal.join("orchard.md")).unwrap(),
+        ORCHARD
+    );
+    // A folder that disappears is reported, not chosen.
+    assert!(
+        env.fails(&["use", env.path("missing").to_str().unwrap()])
+            .contains("unavailable")
+    );
+    env.okf(&["use", "--clear"]);
+    assert!(env.okf(&["use"])["folder"].is_null());
+}
+
+#[test]
+fn two_independent_copies_moves_conflicts_and_rebuilds() {
+    let env = Env::new();
+    let base = env.path("base");
+    fixture(&base);
+    let (a, b) = (env.path("Tester A"), env.path("Tester B"));
+    copy_dir(&base, &a);
+    copy_dir(&base, &b);
+    let fa = a.to_str().unwrap();
+    let fb = b.to_str().unwrap();
+    let before_b = env.okf(&["--folder", fb, "find"]);
+
+    // Tester A moves a note, gets a sync conflict copy and a replacement loop.
+    fs::create_dir(a.join("projects")).unwrap();
+    fs::rename(a.join("orchard.md"), a.join("projects/orchard.md")).unwrap();
+    write(
+        &a.join("projects/orchard.sync-conflict-20261219-101010-ABCDEFG.md"),
+        "---\ntype: Project\ntitle: Orchard\ntags: [sync]\n---\nSync is automatic.\n",
+    );
+    write(
+        &a.join("x.md"),
+        "---\ntype: Note\nstatus: deprecated\nsuperseded_by: y.md\n---\n",
+    );
+    write(
+        &a.join("y.md"),
+        "---\ntype: Note\nstatus: deprecated\nsuperseded_by: x.md\n---\n",
+    );
+    let found = env.okf(&["--folder", fa, "find", "sync"]);
+    assert!(
+        !paths(&found).contains(&"orchard.md".to_owned()),
+        "the old path is gone"
+    );
+    assert_eq!(
+        note(&found, "projects/orchard.md")["labels"],
+        serde_json::json!(["has-conflict-copies"])
+    );
+    assert_eq!(
+        note(
+            &found,
+            "projects/orchard.sync-conflict-20261219-101010-ABCDEFG.md"
+        )["labels"],
+        serde_json::json!(["conflict-copy"])
+    );
+    let review = env.okf(&["--folder", fa, "review"]);
+    assert_eq!(review["conflicts"][0]["original"], "projects/orchard.md");
+    let problems: Vec<(String, String)> = review["replacements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["path"].as_str().unwrap().into(),
+                r["problem"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            ("old.md".into(), "replacement-missing".into()),
+            ("x.md".into(), "replacement-circular".into()),
+            ("y.md".into(), "replacement-circular".into())
+        ]
+    );
+    // Review never resolves or retires anything.
+    assert!(
+        a.join("x.md").exists()
+            && a.join("projects/orchard.sync-conflict-20261219-101010-ABCDEFG.md")
+                .exists()
+    );
+
+    // Tester B's copy and index are untouched by all of that.
+    assert_eq!(env.okf(&["--folder", fb, "find"]), before_b);
+
+    // The index rebuilds to the same answer, from a flag or a deleted cache.
+    let review_a = env.okf(&["--folder", fa, "review"]);
+    env.okf(&["--folder", fa, "scan", "--rebuild"]);
+    assert_eq!(env.okf(&["--folder", fa, "review"]), review_a);
+    fs::remove_dir_all(env.path("home/cache")).unwrap();
+    assert_eq!(env.okf(&["--folder", fa, "review"]), review_a);
+    assert_eq!(env.okf(&["--folder", fb, "find"]), before_b);
+}
+
+#[test]
+fn new_notes_are_saved_locally_and_never_overwrite() {
+    let env = Env::new();
+    let folder = env.path("Personal");
+    fixture(&folder);
+    env.okf(&["use", folder.to_str().unwrap()]);
+    let added = env.okf(&[
+        "add",
+        "--title",
+        "Orchard",
+        "--resource",
+        "https://example.test/orchard",
+        "--tag",
+        "orchard",
+        "--text",
+        "Card.",
+    ]);
+    assert_eq!(added["saved"], "local");
+    let path = added["path"].as_str().unwrap();
+    assert!(path.starts_with("orchard-") && path != "orchard.md");
+    assert_eq!(
+        fs::read_to_string(folder.join("orchard.md")).unwrap(),
+        ORCHARD
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join(path)).unwrap(),
+        "---\ntype: Note\ntitle: \"Orchard\"\nresource: \"https://example.test/orchard\"\ntags: [\"orchard\"]\n---\n\nCard.\n"
+    );
+    assert_eq!(paths(&env.okf(&["find", "orchard", "--current"])).len(), 2);
+    // Without Syncthing, the folder is plainly local.
+    assert_eq!(env.okf(&["status"])["provider"], "local-only");
+    let delivery = env.okf(&["delivery", path]);
+    assert_eq!(
+        (delivery["saved"].as_str(), delivery["delivery"].as_str()),
+        (Some("local"), Some("local-only"))
+    );
+
+    // A response saved as a proposal is a draft that cites its source with a
+    // relative link. It never edits, merges into or replaces the source.
+    fs::create_dir(folder.join("Proposals")).unwrap();
+    let proposal = env.okf(&[
+        "add",
+        "--title",
+        "Orchard: send reminder",
+        "--source",
+        "orchard.md",
+        "--into",
+        "Proposals",
+        "--text",
+        "Suggest a reminder to press Send after reconnecting.",
+    ]);
+    assert_eq!(proposal["status"], "draft");
+    let ppath = proposal["path"].as_str().unwrap();
+    assert!(
+        ppath.starts_with("Proposals/orchard-send-reminder-"),
+        "{ppath}"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join(ppath)).unwrap(),
+        "---\ntype: Note\ntitle: \"Orchard: send reminder\"\nstatus: draft\nsources:\n  - resource: \"../orchard.md\"\n---\n\nSuggest a reminder to press Send after reconnecting.\n"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("orchard.md")).unwrap(),
+        ORCHARD
+    );
+    let all = env.okf(&["find"]);
+    assert_eq!(note(&all, ppath)["lifecycle"], "draft");
+    assert!(!paths(&env.okf(&["find", "--current"])).contains(&ppath.to_owned()));
+    assert!(
+        env.okf(&["review"])["drafts"]
+            .as_array()
+            .unwrap()
+            .contains(&ppath.into())
+    );
+    // --draft alone, and a URL source, are kept as written.
+    let web = env.okf(&[
+        "add",
+        "--title",
+        "Idea",
+        "--draft",
+        "--source",
+        "https://example.test/a",
+    ]);
+    let text = fs::read_to_string(folder.join(web["path"].as_str().unwrap())).unwrap();
+    assert!(text.contains("status: draft\nsources:\n  - resource: \"https://example.test/a\"\n"));
+    // A source outside the folder, or one that does not exist, writes nothing.
+    let before = fs::read_dir(&folder).unwrap().count();
+    assert!(
+        env.fails(&["add", "--title", "X", "--source", "../secret.md"])
+            .contains("--source")
+    );
+    assert!(
+        env.fails(&["add", "--title", "X", "--source", "gone.md"])
+            .contains("nothing was written")
+    );
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), before);
+}
+
+/// Read JSON lines from `heddly okf watch` without blocking forever.
+struct Watch {
+    child: Child,
+    lines: mpsc::Receiver<Value>,
+}
+
+impl Watch {
+    fn start(env: &Env) -> Self {
+        let mut child = env
+            .cmd()
+            .args(["watch", "--interval", "1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(serde_json::from_str(&line).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { child, lines }
+    }
+    /// Events until one matches, failing after 15 s.
+    fn until(&self, want: impl Fn(&Value) -> bool) -> Vec<Value> {
+        let mut seen = vec![];
+        loop {
+            let v = self
+                .lines
+                .recv_timeout(Duration::from_secs(15))
+                .unwrap_or_else(|_| panic!("timed out; saw {seen:?}"));
+            let done = want(&v);
+            seen.push(v);
+            if done {
+                return seen;
+            }
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn watch_shows_incoming_changes_and_collection_switches_without_leaks() {
+    let env = Env::new();
+    let personal = env.path("Personal");
+    let starter = env.path("Starter");
+    fixture(&personal);
+    write(
+        &starter.join("index.md"),
+        "---\nokf_version: \"0.3\"\n---\n",
+    );
+    env.okf(&["use", personal.to_str().unwrap()]);
+    let w = Watch::start(&env);
+    let first = w.until(|v| v["event"] == "added" && v["path"] == "trial.md");
+    assert_eq!(first[0]["event"], "collection");
+    // Another app or a sync tool writes, edits and removes notes.
+    write(
+        &personal.join("inbox/new.md"),
+        "---\ntype: Note\ntags: [inbox]\n---\n",
+    );
+    w.until(|v| v["event"] == "added" && v["path"] == "inbox/new.md");
+    write(
+        &personal.join("inbox/new.md"),
+        "---\ntype: Note\ntags: [inbox, done]\nstatus: draft\n---\n",
+    );
+    let changed = w.until(|v| v["event"] == "changed");
+    assert_eq!(changed.last().unwrap()["note"]["lifecycle"], "draft");
+    fs::remove_file(personal.join("inbox/new.md")).unwrap();
+    w.until(|v| v["event"] == "removed" && v["path"] == "inbox/new.md");
+    // A half-written file shows as incomplete, keeping nothing stale.
+    write(&personal.join("half.md"), "---\ntype: Note\ntags: [x");
+    write(
+        &personal.join("trial.md"),
+        "---\ntype: Note\nstatus: draft\ntags: [tri",
+    );
+    let partial = w.until(|v| v["event"] == "changed" && v["path"] == "trial.md");
+    assert_eq!(
+        partial.last().unwrap()["note"]["labels"],
+        serde_json::json!(["overdue", "incomplete"])
+    );
+    // Switching the chosen folder starts over with only the new folder.
+    env.okf(&["use", starter.to_str().unwrap()]);
+    let switched = w.until(|v| v["event"] == "collection");
+    assert_eq!(
+        switched.last().unwrap()["folder"],
+        starter.to_str().unwrap()
+    );
+    let after = w.until(|v| v["event"] == "state");
+    assert_eq!(after.last().unwrap()["notes"], 0);
+    let leaked: Vec<&Value> = after.iter().filter(|v| v["event"] == "added").collect();
+    assert!(leaked.is_empty(), "{leaked:?}");
+    write(&starter.join("first.md"), "---\ntype: Note\n---\n");
+    w.until(|v| v["event"] == "added" && v["path"] == "first.md");
+}

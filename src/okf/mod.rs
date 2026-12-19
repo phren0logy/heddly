@@ -25,15 +25,25 @@ use std::{
 };
 use yaml_rust2::{Yaml, YamlLoader};
 
+pub mod browse;
+mod review;
+pub mod syncthing;
+pub use review::Entry;
+
 /// The OKF version this view was written against.
 pub const OKF_VERSION: &str = "0.3";
 /// Front matter larger than this is not read. Notes are small; this bounds
 /// the work one odd file can cause.
 const HEAD_LIMIT: u64 = 256 * 1024;
 const STAGING: &str = ".heddly-staging";
+/// Bump when the cached fields change; an older view is rebuilt.
+const VIEW_SCHEMA: &str = "2";
 
 #[derive(clap::Args)]
 pub struct Options {
+    /// The notes folder. Defaults to the one chosen with `heddly okf use`.
+    #[arg(long, short = 'f', global = true)]
+    folder: Option<PathBuf>,
     /// Keep the view here instead of the user's cache directory.
     #[arg(long, global = true)]
     view: Option<PathBuf>,
@@ -41,6 +51,9 @@ pub struct Options {
     /// this, results come from the view and the folder counts as offline.
     #[arg(long, global = true, default_value_t = 20, value_parser = clap::value_parser!(u64).range(1..=600))]
     timeout: u64,
+    /// Syncthing's configuration folder, when it is not in the usual place.
+    #[arg(long, global = true)]
+    syncthing_home: Option<PathBuf>,
     #[command(subcommand)]
     action: Action,
 }
@@ -61,16 +74,27 @@ fn bounded<T: Send + 'static>(
 
 #[derive(clap::Subcommand)]
 enum Action {
+    /// Choose the notes folder the other commands use. Without FOLDER, show
+    /// the current choice.
+    Use {
+        folder: Option<PathBuf>,
+        /// Forget the current choice.
+        #[arg(long, conflicts_with = "folder")]
+        clear: bool,
+    },
     /// Read the folder and refresh the view. Prints what was found and skipped.
-    Scan { folder: PathBuf },
-    /// List notes that have all of these tags. Includes sub-tags unless --exact.
+    Scan {
+        /// Throw the view away and build it again from the files.
+        #[arg(long)]
+        rebuild: bool,
+    },
+    /// List notes with all of these tags (all notes without tags). Includes
+    /// sub-tags unless --exact.
     Find {
-        folder: PathBuf,
-        #[arg(required = true)]
         tags: Vec<String>,
         #[arg(long)]
         exact: bool,
-        /// Leave out notes whose status is not stable.
+        /// Only stable notes: no drafts, deprecated or other statuses.
         #[arg(long)]
         current: bool,
         /// Use the view as it is, without reading the folder.
@@ -81,13 +105,28 @@ enum Action {
     },
     /// List tags and how many notes use each.
     Tags {
-        folder: PathBuf,
         #[arg(long)]
         cached: bool,
     },
+    /// List what needs a person's judgment: conflicting copies, broken or
+    /// circular replacements, overdue reviews, drafts and unreadable files.
+    /// Never changes anything.
+    Review {
+        #[arg(long)]
+        cached: bool,
+    },
+    /// Keep the view current and print one JSON line per change, until stopped.
+    Watch {
+        /// Seconds between checks of the folder.
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        interval: u64,
+    },
+    /// How the folder is synced: local only, or Syncthing and its devices.
+    Status,
+    /// Whether a saved note has reached the other Syncthing devices.
+    Delivery { path: String },
     /// Create a new note. Never replaces an existing file.
     Add {
-        folder: PathBuf,
         #[arg(long)]
         title: String,
         /// The URL or in-folder path this note is a card for.
@@ -101,60 +140,214 @@ enum Action {
         /// A subfolder of the folder to create the note in.
         #[arg(long)]
         into: Option<String>,
+        /// Save as a proposal: `status: draft`, for a person to review.
+        #[arg(long)]
+        draft: bool,
+        /// A note (path from the folder root) or URL the proposal came from.
+        /// Repeatable; implies --draft.
+        #[arg(long = "source")]
+        sources: Vec<String>,
     },
 }
 
-impl Options {
-    pub fn run(self) -> Result<()> {
-        let view = self.view;
-        let secs = self.timeout;
-        // Refresh the view from the folder, or report why it couldn't be.
-        let refresh = |folder: &Path, cached: bool| -> Result<(View, Report)> {
-            let local = View::open(folder, view.as_deref())?;
-            if cached {
-                let mut report = local.stalled(None)?;
-                report.state = local.cached()?;
-                return Ok((local, report));
-            }
-            let (folder, path) = (folder.to_owned(), view.clone());
-            match bounded(secs, move || View::open(&folder, path.as_deref())?.scan()) {
-                Some(report) => Ok((local, report?)),
-                None => {
-                    let report = local
-                        .stalled(Some(format!("the folder did not answer within {secs} s")))?;
-                    Ok((local, report))
-                }
-            }
+/// Where the chosen notes folder is remembered.
+fn selection_file() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("HEDDLY_OKF_CONFIG").map(PathBuf::from) {
+        ensure!(
+            path.is_absolute(),
+            "HEDDLY_OKF_CONFIG must be an absolute path"
+        );
+        return Ok(path);
+    }
+    let env = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    #[cfg(windows)]
+    let dir = env("LOCALAPPDATA").map(|p| p.join("Heddly"));
+    #[cfg(target_os = "macos")]
+    let dir = env("HOME").map(|p| p.join("Library/Application Support/Heddly"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let dir = env("XDG_DATA_HOME")
+        .or_else(|| env("HOME").map(|h| h.join(".local/share")))
+        .map(|p| p.join("heddly"));
+    Ok(dir
+        .context("no data folder; set HEDDLY_OKF_CONFIG")?
+        .join("okf.json"))
+}
+
+/// The chosen notes folder, if any.
+pub fn selected() -> Result<Option<PathBuf>> {
+    match fs::read(selection_file()?) {
+        Ok(bytes) => {
+            let v: serde_json::Value =
+                serde_json::from_slice(&bytes).context("unreadable okf.json")?;
+            Ok(v["folder"].as_str().map(PathBuf::from))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Remember `folder` as the notes folder, or forget the choice.
+pub fn select(folder: Option<&Path>) -> Result<()> {
+    let file = selection_file()?;
+    let Some(folder) = folder else {
+        return match fs::remove_file(&file) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
         };
-        let out = match self.action {
-            Action::Scan { folder } => serde_json::to_value(refresh(&folder, false)?.1)?,
+    };
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    // Heddly's own settings file: write a temporary copy, then rename.
+    let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
+    fs::write(&tmp, serde_json::to_vec(&json!({"folder": folder}))?)?;
+    fs::rename(&tmp, &file)?;
+    Ok(())
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+impl Options {
+    fn folder(&self) -> Result<PathBuf> {
+        let folder = match &self.folder {
+            Some(folder) => folder.clone(),
+            None => selected()?.context("choose a notes folder first: heddly okf use FOLDER")?,
+        };
+        Ok(std::path::absolute(folder)?)
+    }
+
+    /// Refresh the view from the folder, or say why it couldn't be.
+    fn refresh(&self, folder: &Path, cached: bool) -> Result<(View, Report)> {
+        let local = View::open(folder, self.view.as_deref())?;
+        if cached {
+            let mut report = local.stalled(None)?;
+            report.state = local.cached()?;
+            return Ok((local, report));
+        }
+        let (dir, path, secs) = (folder.to_owned(), self.view.clone(), self.timeout);
+        match bounded(secs, move || View::open(&dir, path.as_deref())?.scan()) {
+            Some(report) => Ok((local, report?)),
+            None => {
+                let report =
+                    local.stalled(Some(format!("the folder did not answer within {secs} s")))?;
+                Ok((local, report))
+            }
+        }
+    }
+
+    pub fn run(self) -> Result<()> {
+        let secs = self.timeout;
+        let home = self.syncthing_home.clone();
+        let out = match &self.action {
+            Action::Use {
+                folder: None,
+                clear: true,
+            } => {
+                select(None)?;
+                json!({"folder": null})
+            }
+            Action::Use {
+                folder: None,
+                clear: false,
+            } => json!({"folder": selected()?}),
+            Action::Use {
+                folder: Some(folder),
+                ..
+            } => {
+                let folder = std::path::absolute(folder)?;
+                let (_, report) = Options {
+                    folder: Some(folder.clone()),
+                    ..self.clone_args()
+                }
+                .refresh(&folder, false)?;
+                ensure!(
+                    report.state != State::Offline,
+                    "{} is unavailable: {}",
+                    folder.display(),
+                    report.reason.unwrap_or_default()
+                );
+                select(Some(&folder))?;
+                let mut out = json!({"folder": folder, "notes": report.notes, "okf_version": report.okf_version});
+                if report.okf_version.is_none() {
+                    out["note"] = "No index.md with okf_version. That's fine; add one to mark this folder as an OKF collection.".into();
+                }
+                out
+            }
+            Action::Scan { rebuild } => {
+                let folder = self.folder()?;
+                if *rebuild {
+                    View::open(&folder, self.view.as_deref())?.clear()?;
+                }
+                serde_json::to_value(self.refresh(&folder, false)?.1)?
+            }
             Action::Find {
-                folder,
                 tags,
                 exact,
                 current,
                 cached,
                 limit,
             } => {
-                let (view, report) = refresh(&folder, cached)?;
-                let notes = view.find(&tags, exact, current, limit.into())?;
-                json!({"state": report.state, "reason": report.reason, "notes": notes})
+                let folder = self.folder()?;
+                let (view, report) = self.refresh(&folder, *cached)?;
+                let notes = view.find(tags, *exact, *current, (*limit).into(), now())?;
+                json!({"folder": folder, "state": report.state, "reason": report.reason, "notes": notes})
             }
-            Action::Tags { folder, cached } => {
-                let (view, report) = refresh(&folder, cached)?;
-                json!({"state": report.state, "reason": report.reason, "tags": view.tags()?})
+            Action::Tags { cached } => {
+                let folder = self.folder()?;
+                let (view, report) = self.refresh(&folder, *cached)?;
+                json!({"folder": folder, "state": report.state, "reason": report.reason, "tags": view.tags()?})
+            }
+            Action::Review { cached } => {
+                let folder = self.folder()?;
+                let (view, report) = self.refresh(&folder, *cached)?;
+                let mut out = view.review(now())?;
+                out["folder"] = json!(folder);
+                out["state"] = json!(report.state);
+                out["reason"] = json!(report.reason);
+                out["skipped"] = json!(report.skipped);
+                out
+            }
+            Action::Watch { interval } => return self.watch(*interval),
+            Action::Status => {
+                let folder = self.folder()?;
+                bounded(secs, move || {
+                    Ok(syncthing::status(&folder, home.as_deref()))
+                })
+                .context("Syncthing did not answer in time")??
+            }
+            Action::Delivery { path } => {
+                let folder = self.folder()?;
+                let path = path.clone();
+                bounded(secs, move || {
+                    Ok(syncthing::delivery(&folder, &path, home.as_deref()))
+                })
+                .context("Syncthing did not answer in time")??
             }
             Action::Add {
-                folder,
                 title,
                 resource,
                 tags,
                 text,
                 into,
+                draft,
+                sources,
             } => {
-                let note = NewNote::new(&title, resource.as_deref(), &tags, text.as_deref())?;
+                let mut note = NewNote::new(title, resource.as_deref(), tags, text.as_deref())?;
+                if *draft || !sources.is_empty() {
+                    note = note.proposal(sources)?;
+                }
+                let status = if note.draft { "draft" } else { "stable" };
                 let (title, tags) = (note.title.clone(), note.tags.clone());
-                let folder = std::path::absolute(&folder)?;
+                let folder = self.folder()?;
+                let into = into.clone();
                 let path = bounded(secs, move || note.publish(&folder, into.as_deref()))
                     .with_context(|| {
                         format!(
@@ -162,12 +355,91 @@ impl Options {
                              have been published; check the folder before trying again"
                         )
                     })??;
-                json!({"path": path, "title": title, "tags": tags})
+                // Saved on this disk. Whether a sync tool has delivered it
+                // elsewhere is a separate question: see `heddly okf delivery`.
+                json!({"path": path, "title": title, "tags": tags, "status": status, "saved": "local"})
             }
         };
         println!("{}", serde_json::to_string(&out)?);
         Ok(())
     }
+
+    fn clone_args(&self) -> Options {
+        Options {
+            folder: self.folder.clone(),
+            view: self.view.clone(),
+            timeout: self.timeout,
+            syncthing_home: self.syncthing_home.clone(),
+            action: Action::Status,
+        }
+    }
+
+    /// Print one JSON line per change until stopped. Rereads the chosen
+    /// folder each round, so switching collections starts a fresh view and
+    /// never mixes in the old folder's notes.
+    fn watch(&self, interval: u64) -> Result<()> {
+        let mut current: Option<PathBuf> = None;
+        let mut seen: BTreeMap<String, String> = BTreeMap::new();
+        let mut state: Option<String> = None;
+        let emit = |v: serde_json::Value| println!("{v}");
+        loop {
+            let folder = self.folder();
+            match folder {
+                Err(e) => emit(json!({"event": "error", "reason": e.to_string()})),
+                Ok(folder) => {
+                    if current.as_ref() != Some(&folder) {
+                        current = Some(folder.clone());
+                        seen.clear();
+                        state = None;
+                        emit(json!({"event": "collection", "folder": folder}));
+                    }
+                    match self.refresh(&folder, false) {
+                        Err(e) => emit(json!({"event": "error", "reason": e.to_string()})),
+                        Ok((view, report)) => {
+                            let now_state = serde_json::to_value(&report.state)?
+                                .as_str()
+                                .unwrap_or("")
+                                .to_owned();
+                            if state.as_deref() != Some(&now_state) {
+                                emit(
+                                    json!({"event": "state", "state": now_state, "reason": report.reason, "notes": report.notes}),
+                                );
+                                state = Some(now_state);
+                            }
+                            let next: BTreeMap<String, String> = view
+                                .entries(now())?
+                                .into_iter()
+                                .map(|e| Ok((e.concept.path.clone(), serde_json::to_string(&e)?)))
+                                .collect::<Result<_>>()?;
+                            for event in diff(&seen, &next) {
+                                emit(event);
+                            }
+                            seen = next;
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(interval));
+        }
+    }
+}
+
+/// Changes between two views of the same folder, as JSON events.
+fn diff(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>) -> Vec<serde_json::Value> {
+    let mut out = vec![];
+    for (path, entry) in new {
+        let kind = match old.get(path) {
+            None => "added",
+            Some(prev) if prev != entry => "changed",
+            Some(_) => continue,
+        };
+        let note: serde_json::Value = serde_json::from_str(entry).unwrap_or_default();
+        out.push(json!({"event": kind, "path": path, "note": note}));
+    }
+    for path in old.keys().filter(|p| !new.contains_key(*p)) {
+        out.push(json!({"event": "removed", "path": path}));
+    }
+    out
 }
 
 /// What one note's front matter says, as far as the view needs it. Every
@@ -185,12 +457,20 @@ pub struct Concept {
     /// Raw value. Absent means stable (OKF 5.4).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Raw value, as written (OKF 5.5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_after: Option<String>,
+    /// Raw value, as written (OKF 5.4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
     pub tags: Vec<String>,
     /// Set when the file currently can't be read and this is its last good view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }
 
+// Short-lived and matched at once; boxing would only add noise.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq)]
 enum Parsed {
     Concept(Concept),
@@ -272,6 +552,8 @@ fn parse(path: &str, text: &str) -> Parsed {
         description: get("description"),
         resource: get("resource"),
         status: get("status"),
+        stale_after: get("stale_after"),
+        superseded_by: get("superseded_by"),
         tags,
         problem: None,
     })
@@ -382,7 +664,48 @@ impl View {
             }
             Some(owner) => ensure!(owner == root_text, "this view belongs to {owner}"),
         }
-        Ok(Self { root, db })
+        let view = Self { root, db };
+        let schema: Option<String> = view
+            .db
+            .query_row("SELECT value FROM meta WHERE key='schema'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if schema.as_deref() != Some(VIEW_SCHEMA) {
+            view.clear()?;
+        }
+        Ok(view)
+    }
+
+    /// Forget every cached file. The next scan reads them all again.
+    pub fn clear(&self) -> Result<()> {
+        self.db.execute_batch(
+            "BEGIN; DELETE FROM files; DELETE FROM meta WHERE key IN ('state','okf_version');",
+        )?;
+        self.db.execute(
+            "INSERT OR REPLACE INTO meta VALUES('schema', ?1)",
+            [VIEW_SCHEMA],
+        )?;
+        self.db.execute_batch("COMMIT;")?;
+        Ok(())
+    }
+
+    fn okf_version(&self) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row("SELECT value FROM meta WHERE key='okf_version'", [], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Every note, labelled for review. `now` is Unix seconds.
+    pub fn entries(&self, now: i64) -> Result<Vec<Entry>> {
+        Ok(review::annotate(
+            self.concepts()?,
+            now,
+            self.okf_version()?.as_deref(),
+        ))
     }
 
     fn cached(&self) -> Result<State> {
@@ -508,6 +831,10 @@ impl View {
             "partial"
         };
         tx.execute("INSERT OR REPLACE INTO meta VALUES('state', ?1)", [state])?;
+        match &report.okf_version {
+            Some(v) => tx.execute("INSERT OR REPLACE INTO meta VALUES('okf_version', ?1)", [v])?,
+            None => tx.execute("DELETE FROM meta WHERE key='okf_version'", [])?,
+        };
         tx.commit()?;
         report.skipped.sort_by(|a, b| a.path.cmp(&b.path));
         self.count(&mut report)?;
@@ -629,29 +956,97 @@ impl View {
         Ok(out)
     }
 
+    /// Notes with all of `tags` (all notes when empty). Stable notes come
+    /// first, then drafts, other statuses and deprecated notes. Labels say
+    /// what to check before relying on a note.
     pub fn find(
         &self,
         tags: &[String],
         exact: bool,
         current: bool,
         limit: usize,
-    ) -> Result<Vec<Concept>> {
+        now: i64,
+    ) -> Result<Vec<Entry>> {
         let queries: Vec<String> = tags
             .iter()
             .map(|t| label(t).map(|t| lookup(&t)))
             .collect::<Result<_>>()?;
-        Ok(self
-            .concepts()?
+        let rank = |e: &Entry| match e.lifecycle.as_str() {
+            "stable" => 0,
+            "draft" => 1,
+            "deprecated" => 3,
+            _ => 2,
+        };
+        let mut hits: Vec<Entry> = self
+            .entries(now)?
             .into_iter()
-            .filter(|c| !current || c.status.as_deref().is_none_or(|s| s == "stable"))
-            .filter(|c| {
-                let keys: Vec<String> = c.tags.iter().map(|t| lookup(t)).collect();
+            .filter(|e| !current || e.current())
+            .filter(|e| {
+                let keys: Vec<String> = e.concept.tags.iter().map(|t| lookup(t)).collect();
                 queries
                     .iter()
                     .all(|q| keys.iter().any(|k| matches(k, q, exact)))
             })
-            .take(limit)
-            .collect())
+            .collect();
+        hits.sort_by(|a, b| {
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| a.concept.path.cmp(&b.concept.path))
+        });
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    /// What needs a person's judgment. Reports only; changes nothing.
+    pub fn review(&self, now: i64) -> Result<serde_json::Value> {
+        let entries = self.entries(now)?;
+        let has = |e: &Entry, l: &str| e.labels.contains(&l);
+        let paths = |f: &dyn Fn(&Entry) -> bool| -> Vec<&str> {
+            entries
+                .iter()
+                .filter(|e| f(e))
+                .map(|e| e.concept.path.as_str())
+                .collect()
+        };
+        let conflicts: Vec<serde_json::Value> = entries
+            .iter()
+            .filter(|e| has(e, "has-conflict-copies"))
+            .map(|e| json!({"original": e.concept.path, "copies": e.conflicts}))
+            .chain(
+                // Copies whose original is gone still need review.
+                entries
+                    .iter()
+                    .filter(|e| has(e, "conflict-copy") && !entries.iter().any(|o| o.concept.path == e.conflicts[0]))
+                    .map(|e| json!({"original": e.conflicts[0], "missing": true, "copies": [e.concept.path]})),
+            )
+            .collect();
+        let replacements: Vec<serde_json::Value> = entries
+            .iter()
+            .filter_map(|e| {
+                let problem = e.labels.iter().find(|l| l.starts_with("replacement-"))?;
+                Some(json!({"path": e.concept.path, "superseded_by": e.concept.superseded_by, "problem": problem}))
+            })
+            .collect();
+        let overdue: Vec<serde_json::Value> = entries
+            .iter()
+            .filter(|e| has(e, "overdue"))
+            .map(|e| json!({"path": e.concept.path, "lifecycle": e.lifecycle, "stale_after": e.concept.stale_after,
+                             "malformed": has(e, "stale-after-malformed")}))
+            .collect();
+        let incomplete: Vec<serde_json::Value> = entries
+            .iter()
+            .filter(|e| e.concept.problem.is_some())
+            .map(|e| json!({"path": e.concept.path, "problem": e.concept.problem}))
+            .collect();
+        Ok(json!({
+            "notes": entries.len(),
+            "conflicts": conflicts,
+            "replacements": replacements,
+            "overdue": overdue,
+            "drafts": paths(&|e| e.lifecycle == "draft"),
+            "other_status": paths(&|e| !matches!(e.lifecycle.as_str(), "draft" | "stable" | "deprecated")),
+            "incomplete": incomplete,
+        }))
     }
 
     pub fn tags(&self) -> Result<Vec<serde_json::Value>> {
@@ -677,6 +1072,8 @@ fn from_value(v: &serde_json::Value) -> Option<Concept> {
         description: s("description"),
         resource: s("resource"),
         status: s("status"),
+        stale_after: s("stale_after"),
+        superseded_by: s("superseded_by"),
         tags: v
             .get("tags")?
             .as_array()?
@@ -712,11 +1109,28 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A new note, ready to write. Only plain OKF keys: type, title, resource, tags.
+/// A new note, ready to write. Only plain OKF keys: type, title, resource,
+/// tags and, for a proposal, `status: draft` with `sources[].resource`.
 pub struct NewNote {
     pub title: String,
     pub tags: Vec<String>,
-    text: String,
+    /// Front matter lines after `---`, before any proposal keys.
+    head: String,
+    body: String,
+    draft: bool,
+    /// Sources, as paths from the folder root or as URLs.
+    pub sources: Vec<String>,
+}
+
+/// True for a URL or other scheme reference, such as `https:` or `mailto:`.
+fn has_scheme(s: &str) -> bool {
+    s.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.len() > 1
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
 }
 
 fn quoted(s: &str) -> Result<String> {
@@ -745,34 +1159,98 @@ impl NewNote {
                 clean.push(tag);
             }
         }
-        let mut text = format!("---\ntype: Note\ntitle: {}\n", quoted(title)?);
+        let mut head = format!("type: Note\ntitle: {}\n", quoted(title)?);
         if let Some(resource) = resource.map(str::trim).filter(|r| !r.is_empty()) {
             ensure!(!resource.chars().any(char::is_control), "invalid resource");
-            text += &format!("resource: {}\n", quoted(resource)?);
+            head += &format!("resource: {}\n", quoted(resource)?);
         }
         if !clean.is_empty() {
             let list: Vec<String> = clean.iter().map(|t| quoted(t)).collect::<Result<_>>()?;
-            text += &format!("tags: [{}]\n", list.join(", "));
+            head += &format!("tags: [{}]\n", list.join(", "));
+        }
+        let body = match body.filter(|b| !b.trim().is_empty()) {
+            Some(body) => format!("\n{}\n", body.trim_end()),
+            None => String::new(),
+        };
+        let note = Self {
+            title: title.into(),
+            tags: clean,
+            head,
+            body,
+            draft: false,
+            sources: vec![],
+        };
+        note.render("")?;
+        Ok(note)
+    }
+
+    /// Make this a proposal: `status: draft`, citing each source. A source
+    /// is a URL or a path from the folder root; paths are written relative
+    /// to the new note, as OKF path fields are.
+    pub fn proposal(mut self, sources: &[String]) -> Result<Self> {
+        self.draft = true;
+        for source in sources {
+            let source = source.trim();
+            ensure!(
+                !source.is_empty() && !source.chars().any(char::is_control),
+                "invalid source"
+            );
+            if has_scheme(source) {
+                self.sources.push(source.to_owned());
+                continue;
+            }
+            let rel = source.trim_start_matches('/');
+            ensure!(
+                !rel.contains('\\')
+                    && rel
+                        .split('/')
+                        .all(|p| !p.is_empty() && p != ".." && p != "." && !p.starts_with('.')),
+                "--source must be a URL or a path inside the folder, like projects/orchard.md"
+            );
+            self.sources.push(rel.to_owned());
+        }
+        self.render("")?;
+        Ok(self)
+    }
+
+    /// The note's bytes when written into subfolder `dir` ("" for the root).
+    fn render(&self, dir: &str) -> Result<String> {
+        let mut text = format!("---\n{}", self.head);
+        if self.draft {
+            text += "status: draft\n";
+        }
+        if !self.sources.is_empty() {
+            let up = "../".repeat(dir.split('/').filter(|p| !p.is_empty()).count());
+            text += "sources:\n";
+            for source in &self.sources {
+                let reference = if has_scheme(source) {
+                    source.clone()
+                } else {
+                    // Percent-encode only what would change the path's meaning.
+                    let path = source.replace('%', "%25").replace('#', "%23");
+                    // A first segment with a colon would read as a scheme.
+                    if up.is_empty() && has_scheme(&path) {
+                        format!("./{path}")
+                    } else {
+                        format!("{up}{path}")
+                    }
+                };
+                text += &format!("  - resource: {}\n", quoted(&reference)?);
+            }
         }
         text += "---\n";
-        if let Some(body) = body.filter(|b| !b.trim().is_empty()) {
-            text += "\n";
-            text += body.trim_end();
-            text += "\n";
-        }
+        text += &self.body;
         // The note must read back as what we meant to write.
         let Parsed::Concept(check) = parse("check.md", &text) else {
             bail!("internal error: the new note does not parse");
         };
         ensure!(
-            check.title == title && check.tags == clean,
+            check.title == self.title
+                && check.tags == self.tags
+                && (check.status.as_deref() == Some("draft")) == self.draft,
             "internal error: the new note reads back differently"
         );
-        Ok(Self {
-            title: title.into(),
-            tags: clean,
-            text,
-        })
+        Ok(text)
     }
 
     fn file_name(&self) -> String {
@@ -812,9 +1290,16 @@ impl NewNote {
             "{} is unavailable; nothing was written",
             target_dir.display()
         );
+        for source in self.sources.iter().filter(|s| !has_scheme(s)) {
+            ensure!(
+                fs::symlink_metadata(folder.join(source)).is_ok_and(|m| m.is_file()),
+                "source {source} is not a file in the folder; nothing was written"
+            );
+        }
+        let text = self.render(&dir)?;
         for _ in 0..3 {
             let name = self.file_name();
-            match publish_new(folder, &target_dir.join(&name), self.text.as_bytes()) {
+            match publish_new(folder, &target_dir.join(&name), text.as_bytes()) {
                 Ok(()) => {
                     return Ok(if dir.is_empty() {
                         name
@@ -898,8 +1383,8 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
-    fn paths(notes: &[Concept]) -> Vec<&str> {
-        notes.iter().map(|n| n.path.as_str()).collect()
+    fn paths(notes: &[Entry]) -> Vec<&str> {
+        notes.iter().map(|n| n.concept.path.as_str()).collect()
     }
 
     fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -991,7 +1476,7 @@ mod tests {
         assert_eq!(report.okf_version.as_deref(), Some("0.3"));
         let find = |tags: &[&str], exact, current| {
             let tags: Vec<String> = tags.iter().map(|s| s.to_string()).collect();
-            v.find(&tags, exact, current, 50).unwrap()
+            v.find(&tags, exact, current, 50, 0).unwrap()
         };
         assert_eq!(paths(&find(&["work"], false, false)), ["a.md", "deep/b.md"]);
         assert_eq!(paths(&find(&["WORK"], true, false)), ["deep/b.md"]);
@@ -1018,20 +1503,20 @@ mod tests {
         let report = v.scan().unwrap();
         let skipped: Vec<&str> = report.skipped.iter().map(|s| s.path.as_str()).collect();
         assert_eq!(skipped, ["a.md", "new.md"]);
-        let one = v.find(&["one".into()], false, false, 50).unwrap();
+        let one = v.find(&["one".into()], false, false, 50, 0).unwrap();
         assert_eq!(paths(&one), ["a.md"]);
-        assert!(one[0].problem.is_some());
+        assert!(one[0].concept.problem.is_some());
         // Once complete, the new version replaces it.
         note(&folder, "a.md", "---\ntype: Note\ntags: [two]\n---\n");
         note(&folder, "new.md", "---\ntype: Note\ntags: [one]\n---\n");
         let report = v.scan().unwrap();
         assert!(report.skipped.is_empty());
         assert_eq!(
-            paths(&v.find(&["two".into()], false, false, 50).unwrap()),
+            paths(&v.find(&["two".into()], false, false, 50, 0).unwrap()),
             ["a.md"]
         );
         assert_eq!(
-            paths(&v.find(&["one".into()], false, false, 50).unwrap()),
+            paths(&v.find(&["one".into()], false, false, 50, 0).unwrap()),
             ["new.md"]
         );
     }
@@ -1047,7 +1532,10 @@ mod tests {
         let report = v.scan().unwrap();
         assert_eq!((report.state, report.notes), (State::Offline, 1));
         assert_eq!(v.cached().unwrap(), State::Offline);
-        assert_eq!(v.find(&["one".into()], false, false, 50).unwrap().len(), 1);
+        assert_eq!(
+            v.find(&["one".into()], false, false, 50, 0).unwrap().len(),
+            1
+        );
         fs::rename(&moved, &folder).unwrap();
         assert_eq!(v.scan().unwrap().state, State::Online);
         // A view belongs to one folder.
@@ -1074,7 +1562,7 @@ mod tests {
         let v = View::open(&folder, Some(&view)).unwrap();
         v.scan().unwrap();
         assert_eq!(
-            paths(&v.find(&["one".into()], false, false, 50).unwrap()),
+            paths(&v.find(&["one".into()], false, false, 50, 0).unwrap()),
             ["locked/a.md"]
         );
         let locked = folder.join("locked");
@@ -1103,7 +1591,10 @@ mod tests {
         let v = View::open(&folder, Some(&view)).unwrap();
         let report = v.stalled(Some("slow".into())).unwrap();
         assert_eq!((report.state, report.notes), (State::Offline, 1));
-        assert_eq!(v.find(&["one".into()], false, false, 50).unwrap().len(), 1);
+        assert_eq!(
+            v.find(&["one".into()], false, false, 50, 0).unwrap().len(),
+            1
+        );
     }
 
     #[test]
@@ -1125,13 +1616,13 @@ mod tests {
         assert!(!folder.join(STAGING).exists(), "staging is cleaned up");
         let v = View::open(&folder, Some(&view)).unwrap();
         v.scan().unwrap();
-        let found = v.find(&["home/küche".into()], false, false, 50).unwrap();
+        let found = v.find(&["home/küche".into()], false, false, 50, 0).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(
-            found[0].resource.as_deref(),
+            found[0].concept.resource.as_deref(),
             Some("https://example.test/q?a=1#b")
         );
-        assert_eq!(found[0].title, "Quote: Café & budget");
+        assert_eq!(found[0].concept.title, "Quote: Café & budget");
         // Publishing onto an existing name fails and leaves it untouched.
         let existing = folder.join("taken.md");
         fs::write(&existing, "original").unwrap();
