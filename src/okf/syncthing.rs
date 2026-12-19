@@ -385,7 +385,7 @@ pub fn delivery(root: &Path, rel: &str, home: Option<&Path>) -> Value {
     )
 }
 
-fn merge(mut a: Value, b: Value) -> Value {
+pub(super) fn merge(mut a: Value, b: Value) -> Value {
     if let (Some(a), Value::Object(b)) = (a.as_object_mut(), b) {
         a.extend(b);
     }
