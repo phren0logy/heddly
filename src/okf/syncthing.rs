@@ -59,10 +59,75 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// Syncthing isn't set up on this device: no `config.xml` anywhere Heddly
+/// looks. Every other failure means Syncthing exists but its state is unknown.
+#[derive(Debug)]
+struct NoConfig;
+
+impl std::fmt::Display for NoConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no Syncthing configuration found")
+    }
+}
+
+impl std::error::Error for NoConfig {}
+
+fn not_configured(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<NoConfig>().is_some()
+}
+
+/// Where the REST API listens: loopback TCP, or a Unix socket inside an
+/// explicitly given Syncthing home.
+#[derive(Debug)]
+enum Endpoint {
+    Tcp(SocketAddr),
+    #[cfg(unix)]
+    Unix(PathBuf),
+}
+
 /// The local Syncthing daemon's REST API.
 pub struct Daemon {
-    addr: SocketAddr,
+    endpoint: Endpoint,
     key: String,
+}
+
+trait Stream: Read + Write {}
+impl<T: Read + Write> Stream for T {}
+
+/// A Unix socket is trusted only inside the Syncthing home the user named
+/// with `--syncthing-home`: an absolute path, a real socket (not a link)
+/// owned by this user. The API key is sent nowhere else.
+#[cfg(unix)]
+fn unix_socket(address: &str, home: Option<&Path>) -> Result<PathBuf> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let home = home.context(
+        "Syncthing's GUI listens on a Unix socket; Heddly reads it only with --syncthing-home",
+    )?;
+    let path = PathBuf::from(address);
+    ensure!(
+        path.is_absolute(),
+        "Syncthing's GUI socket path is not absolute"
+    );
+    let home = std::fs::canonicalize(home)?;
+    let parent = path
+        .parent()
+        .context("Syncthing's GUI socket has no folder")?;
+    let inside = std::fs::canonicalize(parent)?.join(path.file_name().context("no socket name")?);
+    ensure!(
+        inside.starts_with(&home),
+        "Syncthing's GUI socket is outside the given --syncthing-home"
+    );
+    let meta = std::fs::symlink_metadata(&inside)
+        .context("Syncthing's GUI socket is not there; is Syncthing running?")?;
+    ensure!(
+        meta.file_type().is_socket(),
+        "Syncthing's GUI address is not a socket"
+    );
+    ensure!(
+        meta.uid() == rustix::process::geteuid().as_raw(),
+        "Syncthing's GUI socket belongs to another user"
+    );
+    Ok(inside)
 }
 
 impl Daemon {
@@ -72,11 +137,15 @@ impl Daemon {
         let dir = config_dirs(home)
             .into_iter()
             .find(|d| d.join("config.xml").is_file())
-            .context("no Syncthing configuration found")?;
+            .ok_or(NoConfig)?;
         let xml = std::fs::read_to_string(dir.join("config.xml"))?;
         let gui =
             between(&xml, "<gui", "</gui>").context("no GUI section in Syncthing's config")?;
         let head = &gui[..gui.find('>').unwrap_or(0)];
+        ensure!(
+            between(head, "enabled=\"", "\"") != Some("false"),
+            "Syncthing's GUI and REST API are turned off on this device"
+        );
         let tls = between(head, "tls=\"", "\"") == Some("true");
         let address = std::env::var("STGUIADDRESS")
             .ok()
@@ -92,10 +161,19 @@ impl Daemon {
             !tls && !address.starts_with("https://"),
             "Syncthing's GUI uses HTTPS, which Heddly does not read yet"
         );
-        ensure!(
-            !address.starts_with("unix"),
-            "Syncthing's GUI listens on a Unix socket, which Heddly does not read yet"
-        );
+        if let Some(rest) = address.strip_prefix("unix") {
+            ensure!(
+                rest.starts_with("://"),
+                "Syncthing's GUI uses a Unix socket with HTTPS, which Heddly does not read yet"
+            );
+            #[cfg(unix)]
+            return Ok(Self {
+                endpoint: Endpoint::Unix(unix_socket(&rest[3..], home)?),
+                key,
+            });
+            #[cfg(not(unix))]
+            bail!("Syncthing's GUI listens on a Unix socket, which Heddly reads only on Unix");
+        }
         let address = address.trim_start_matches("http://");
         // A wildcard listen address is reached through loopback.
         let address = address
@@ -109,18 +187,37 @@ impl Daemon {
             addr.ip().is_loopback(),
             "Syncthing's GUI is not on this machine's loopback address"
         );
-        Ok(Self { addr, key })
+        Ok(Self {
+            endpoint: Endpoint::Tcp(addr),
+            key,
+        })
+    }
+
+    fn connect(&self) -> Result<(Box<dyn Stream>, String)> {
+        Ok(match &self.endpoint {
+            Endpoint::Tcp(addr) => {
+                let stream = TcpStream::connect_timeout(addr, TIMEOUT)?;
+                stream.set_read_timeout(Some(TIMEOUT))?;
+                stream.set_write_timeout(Some(TIMEOUT))?;
+                (Box::new(stream), addr.to_string())
+            }
+            #[cfg(unix)]
+            Endpoint::Unix(path) => {
+                let stream = std::os::unix::net::UnixStream::connect(path)?;
+                stream.set_read_timeout(Some(TIMEOUT))?;
+                stream.set_write_timeout(Some(TIMEOUT))?;
+                (Box::new(stream), "localhost".into())
+            }
+        })
     }
 
     /// GET a REST path and parse JSON. Plain HTTP/1.1 over loopback.
     pub fn get(&self, path: &str) -> Result<Value> {
-        let mut stream = TcpStream::connect_timeout(&self.addr, TIMEOUT)?;
-        stream.set_read_timeout(Some(TIMEOUT))?;
-        stream.set_write_timeout(Some(TIMEOUT))?;
+        let (mut stream, host) = self.connect()?;
         write!(
             stream,
-            "GET {path} HTTP/1.1\r\nHost: {}\r\nX-API-Key: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
-            self.addr, self.key
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nX-API-Key: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+            self.key
         )?;
         let mut reader = BufReader::new(stream);
         let mut status = String::new();
@@ -233,9 +330,13 @@ fn peers(s: &Shared) -> Vec<String> {
 /// How the folder is synced right now. Never fails: problems are reported.
 pub fn status(root: &Path, home: Option<&Path>) -> Value {
     let s = match shared(root, home) {
+        Err(e) if not_configured(&e) => {
+            return json!({"provider": "local-only", "syncthing": "not-configured", "reason": e.to_string(),
+                "note": "Syncthing isn't set up on this device, so Heddly sees no other devices. Saves are on this device; Heddly can't see other sync tools."});
+        }
         Err(e) => {
-            return json!({"provider": "local-only", "syncthing": "unavailable", "reason": e.to_string(),
-                "note": "Saves stay on this device. If you use Syncthing, start it; Heddly keeps working meanwhile."});
+            return json!({"provider": "unknown", "syncthing": "unavailable", "reason": format!("{e:#}"),
+                "note": "Syncthing is set up here but Heddly can't read its state, so whether this folder is shared or delivered is unknown. Saves are on this device's disk."});
         }
         Ok(None) => {
             return json!({"provider": "local-only", "syncthing": "running",
@@ -311,9 +412,14 @@ pub fn delivery(root: &Path, rel: &str, home: Option<&Path>) -> Value {
     let base = json!({"path": rel, "saved": if on_disk { "local" } else { "missing" }});
     let s = match shared(root, home) {
         Err(e) => {
+            let delivery = if not_configured(&e) {
+                "local-only"
+            } else {
+                "unknown"
+            };
             return merge(
                 base,
-                json!({"delivery": "local-only", "reason": e.to_string()}),
+                json!({"delivery": delivery, "reason": format!("{e:#}")}),
             );
         }
         Ok(None) => return merge(base, json!({"delivery": "local-only"})),
@@ -408,7 +514,7 @@ mod tests {
 </configuration>"#;
         std::fs::write(dir.path().join("config.xml"), xml).unwrap();
         let d = Daemon::locate(Some(dir.path())).unwrap();
-        assert_eq!(d.addr.to_string(), "127.0.0.1:28384");
+        assert!(matches!(d.endpoint, Endpoint::Tcp(a) if a.to_string() == "127.0.0.1:28384"));
         assert_eq!(d.key, "k&ey");
         assert_eq!(
             std::fs::read_to_string(dir.path().join("config.xml")).unwrap(),
@@ -426,13 +532,154 @@ mod tests {
             xml.replace("0.0.0.0:28384", "127.0.0.1:9"),
         )
         .unwrap();
+        // Syncthing is set up but can't be read: unknown, never "local".
         let s = status(dir.path(), Some(dir.path()));
-        assert_eq!(s["provider"], "local-only");
+        assert_eq!(s["provider"], "unknown");
         assert_eq!(s["syncthing"], "unavailable");
-        let empty = tempfile::tempdir().unwrap();
         assert_eq!(
-            status(empty.path(), Some(empty.path()))["syncthing"],
-            "unavailable"
+            delivery(dir.path(), "x.md", Some(dir.path()))["delivery"],
+            "unknown"
+        );
+        std::fs::write(
+            dir.path().join("config.xml"),
+            xml.replace("enabled=\"true\"", "enabled=\"false\""),
+        )
+        .unwrap();
+        let s = status(dir.path(), Some(dir.path()));
+        assert_eq!(s["provider"], "unknown");
+        assert!(s["reason"].as_str().unwrap().contains("turned off"), "{s}");
+        // No Syncthing set up at all: plainly local.
+        let empty = tempfile::tempdir().unwrap();
+        let s = status(empty.path(), Some(empty.path()));
+        assert_eq!(
+            (s["provider"].as_str(), s["syncthing"].as_str()),
+            (Some("local-only"), Some("not-configured"))
+        );
+        assert_eq!(
+            delivery(empty.path(), "x.md", Some(empty.path()))["delivery"],
+            "local-only"
+        );
+    }
+
+    /// A fake Syncthing on a Unix socket. Answers until dropped and records
+    /// the API keys it was sent.
+    #[cfg(unix)]
+    fn fake(socket: &Path, root: &Path) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        use std::os::unix::net::UnixListener;
+        let keys = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let seen = keys.clone();
+        let listener = UnixListener::bind(socket).unwrap();
+        let root = root.to_string_lossy().into_owned();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(k) = line.strip_prefix("X-API-Key: ") {
+                        seen.lock().unwrap().push(k.trim().to_owned());
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = first.split_whitespace().nth(1).unwrap_or("");
+                let body = match path.split('?').next().unwrap() {
+                    "/rest/system/status" => json!({"myID": "ME"}),
+                    "/rest/config/folders" => {
+                        json!([{"id": "notes", "path": root, "fsWatcherEnabled": true,
+                        "paused": false, "devices": [{"deviceID": "ME"}, {"deviceID": "PEER"}]}])
+                    }
+                    "/rest/config/devices" => json!([{"deviceID": "PEER", "name": "peer"}]),
+                    "/rest/system/connections" => {
+                        json!({"connections": {"PEER": {"connected": true}}})
+                    }
+                    "/rest/db/status" => json!({"state": "idle", "errors": 0}),
+                    "/rest/db/completion" => {
+                        json!({"completion": 100, "needItems": 0, "remoteState": "valid"})
+                    }
+                    _ => json!({}),
+                }
+                .to_string();
+                let mut out = stream;
+                let _ = write!(
+                    out,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        keys
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_a_unix_socket_only_inside_the_given_syncthing_home() {
+        let home = tempfile::tempdir().unwrap();
+        let notes = tempfile::tempdir().unwrap();
+        let socket = home.path().join("gui.sock");
+        let keys = fake(&socket, notes.path());
+        let xml = |address: &str| {
+            format!(
+                "<configuration><gui enabled=\"true\" tls=\"false\"><address>{address}</address><apikey>secret</apikey></gui></configuration>"
+            )
+        };
+        std::fs::write(
+            home.path().join("config.xml"),
+            xml(&format!("unix://{}", socket.display())),
+        )
+        .unwrap();
+        let s = status(notes.path(), Some(home.path()));
+        assert_eq!(s["provider"], "syncthing", "{s}");
+        assert_eq!(s["devices"][0]["connected"], true);
+        assert_eq!(s["devices"][0]["completion"], 100);
+        assert!(
+            !keys.lock().unwrap().is_empty() && keys.lock().unwrap().iter().all(|k| k == "secret")
+        );
+
+        // Only with an explicit --syncthing-home.
+        assert!(unix_socket(&socket.to_string_lossy(), None).is_err());
+        // Never a relative path, a socket elsewhere, a plain file or a link.
+        assert!(unix_socket("gui.sock", Some(home.path())).is_err());
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join("gui.sock");
+        let before = keys.lock().unwrap().len();
+        let other = fake(&outside, notes.path());
+        std::fs::write(
+            home.path().join("config.xml"),
+            xml(&format!("unix://{}", outside.display())),
+        )
+        .unwrap();
+        let s = status(notes.path(), Some(home.path()));
+        assert_eq!(s["provider"], "unknown", "{s}");
+        assert!(s["reason"].as_str().unwrap().contains("outside"), "{s}");
+        let link = home.path().join("link.sock");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(unix_socket(&link.to_string_lossy(), Some(home.path())).is_err());
+        let plain = home.path().join("plain.sock");
+        std::fs::write(&plain, "").unwrap();
+        assert!(unix_socket(&plain.to_string_lossy(), Some(home.path())).is_err());
+        assert!(
+            unix_socket(
+                &home.path().join("missing.sock").to_string_lossy(),
+                Some(home.path())
+            )
+            .is_err()
+        );
+        // No key went to the socket outside the home.
+        assert!(other.lock().unwrap().is_empty());
+        assert_eq!(keys.lock().unwrap().len(), before);
+        // A Unix socket with TLS isn't read.
+        std::fs::write(
+            home.path().join("config.xml"),
+            xml(&format!("unixs://{}", socket.display())),
+        )
+        .unwrap();
+        assert_eq!(
+            status(notes.path(), Some(home.path()))["provider"],
+            "unknown"
         );
     }
 }

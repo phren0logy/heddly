@@ -136,7 +136,7 @@ ShellRoot {
                 loading:picker.loadingSuggestions,reviewing:picker.reviewing,offered:picker.offered,staged:picker.staged,destination:picker.destination,unused:picker.unused,counts:picker.counts,suspended:picker.suspended, hint:picker.fieldHint, rtl:picker.rtl, focus:picker.field.activeFocus,
                 bg:String(picker.colors.background),base:Commons.Style.font.baseSize,
                 radius:Commons.Style.cornerRadius,duration:Commons.Style.duration(60),
-                notesFolder:picker.notesFolder,notesSummary:picker.notesSummary,notesPins:picker.notesPins,notesDelivery:picker.notesDelivery,currentId:picker.currentId,currentAction:picker.currentAction,
+                notesFolder:picker.notesFolder,notesSummary:picker.notesSummary,notesStatus:picker.notesStatus,notesStatusShown:picker.notesStatusShown,notesPins:picker.notesPins,notesDelivery:picker.notesDelivery,currentId:picker.currentId,currentAction:picker.currentAction,
                 basketCount:picker.basket.length,picked:picker.picked,projectTags:picker.projectTags,title:picker.title, native:picker.nativeTags,pins:picker.pins,discard:picker.discard,tags:picker.tags, query:picker.field.text, rows:picker.rows, pending:picker.pending})
         }
     }
@@ -689,7 +689,10 @@ fi
 expect '.mode=="notesFolder" and .pending==null'
 wtype -s 30 "$notes" -s 100 -k Return
 expect '.mode=="notes" and .pending==null and ([.rows[].id]==["kit.md","orchard.md","trial.md","old.md"])' 200
-expect '(.notesSummary|contains("4 of 4 notes") and contains("local only")) and (.guide|contains("Ctrl+N"))'
+expect '(.notesSummary|contains("4 of 4 notes")) and (.guide|contains("Ctrl+N"))'
+# Status: this device's reading and other devices, shown as separate lines.
+# No Syncthing is set up here, so nothing claims delivery.
+expect '([.notesStatus.lines[].kind][:2]==["local","sync"]) and (.notesStatus.lines[0].text|contains("folder read")) and (.notesStatus.lines[1].text|contains("isn'"'"'t set up")) and .notesStatusShown==(.notesStatus.lines|length)'
 if state | grep -q umbrella; then echo "note text reached the overlay"; exit 1; fi
 state | jq -e '.rows[] | select(.id=="old.md") | .detail | contains("deprecated") and contains("replaced by orchard.md")' >/dev/null
 state | jq -e '.rows[] | select(.id=="trial.md") | .detail | contains("draft · overdue for review")' >/dev/null
@@ -702,6 +705,15 @@ printf -- '---\ntype: Note\ntitle: Arrived\ntags: [sync]\n---\nNew from the phon
 printf -- '---\ntype: Project\ntitle: Orchard\ntags: [sync]\n---\nOther text.\n' > "$notes/orchard.sync-conflict-20261219-101010-ABCDEFG.md"
 expect '([.rows[].id]|index("arrived.md"))!=null and .currentId=="old.md"' 300
 expect '.rows[] | select(.id=="orchard.md") | .detail | contains("has conflicting copies")' 200
+# A copy whose original is gone and names differing only in case: counted
+# on the status's review line, which points at Review. Nothing is changed.
+printf -- '---\ntype: Note\ntitle: Gone\n---\nKept.\n' > "$notes/gone.sync-conflict-20261219-101010-ABCDEFG.md"
+printf -- '---\ntype: Note\ntitle: Clash\n---\nA.\n' > "$notes/Clash.md"
+printf -- '---\ntype: Note\ntitle: clash\n---\nB.\n' > "$notes/clash.md"
+expect '.notesStatus.missing_originals==1 and .notesStatus.case_collisions==1 and .notesStatus.lines[-1].kind=="review" and .notesStatus.lines[-1].level=="problem" and (.notesStatus.lines[-1].text|contains("2 conflicting copies (1 with the original missing)") and contains("1 name differing only in case") and contains("open Review")) and .notesStatus.review>3' 300
+test -f "$notes/gone.sync-conflict-20261219-101010-ABCDEFG.md" && test -f "$notes/Clash.md" && test -f "$notes/clash.md"
+rm "$notes/gone.sync-conflict-20261219-101010-ABCDEFG.md" "$notes/Clash.md" "$notes/clash.md"
+expect '.notesStatus.missing_originals==0 and .notesStatus.case_collisions==0 and (.notesStatus.lines[-1].text|contains("1 conflicting copy"))' 300
 # The highlighted note disappears: Enter only warns, it never opens another.
 opened_before=$(cat "$D/opened" 2>/dev/null || true)
 rm "$notes/old.md"
@@ -732,9 +744,9 @@ grep -q '^  - resource: "../orchard.md"$' "$proposal"
 grep -q '^tags: \["sync"\]$' "$proposal"
 # Offline: the last view stays, marked as such. Then it comes back.
 mv "$notes" "$D/away"
-expect '(.notesSummary|contains("offline, showing last view")) and (.rows|length)>0' 300
+expect '(.notesStatus.lines[0].text|contains("folder offline, showing the last reading")) and .notesStatus.lines[0].level=="problem" and (.rows|length)>0' 300
 mv "$D/away" "$notes"
-expect '(.notesSummary|contains("offline")|not) and .pending==null' 300
+expect '(.notesStatus.lines[0].text|contains("offline")|not) and .notesStatus.lines[0].level=="ok" and .pending==null' 300
 # Switched elsewhere (here by the CLI): the overlay follows, nothing stale stays.
 heddly okf use "$starter" >/dev/null
 expect '(.notesFolder|endswith("/Starter")) and .rows==[] and .notesPins==[] and (.message|contains("Now showing"))' 300

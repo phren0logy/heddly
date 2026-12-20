@@ -54,6 +54,9 @@ Item {
     property var notesPins: []
     property var notesTags: []
     property string notesSummary: ""
+    // Folder status from Heddly: {level, lines:[{kind, level, text}], review}.
+    property var notesStatus: null
+    readonly property int notesStatusShown: statusLines.count
     property string notesSource: ""
     property string notesChoice: ""
     property string notesWatch: ""
@@ -313,6 +316,7 @@ Item {
         pins = tags = initial = rows = suggestions = nativeTags = []
         notesPins = notesTags = []
         notesFolder = notesSummary = notesSource = notesWatch = notesDelivery = ""
+        notesStatus = null
         notesMoved = notesDirect = false
         discard = false
         input.text = ""
@@ -460,6 +464,7 @@ Item {
         if (r.notes) { receiveNotes(req, r); return }
         if (req.op === "notes_review") {
             if (r.folder !== notesFolder) { change("notes"); return }
+            if (r.status) notesStatus = r.status
             keepRows(r.review)
             return
         }
@@ -622,7 +627,9 @@ Item {
         }
         notesFolder = r.folder || ""
         notesTags = r.tags || []
-        notesSummary = r.summary || ""
+        // Newer Heddly sends the counts and the status lines apart.
+        notesSummary = (r.status ? r.counts : r.summary) || ""
+        notesStatus = r.status || null
         if (r.delivery && r.delivery.id === notesWatch) notesDelivery = r.delivery.text
         if (!notesFolder) {
             if (mode !== "notesFolder") change("notesFolder")
@@ -1418,6 +1425,25 @@ Item {
                     maximumLineCount: 3
                     text: root.notesSummary + (root.notesDelivery ? "\n" + strings.t("notesLast").arg(root.notesWatch).arg(root.notesDelivery) : "")
                 }
+                // This device, other devices, and what waits for review.
+                // Problems are bold in the accent colour; fine lines are dim.
+                Repeater {
+                    id: statusLines
+                    model: root.notesMode && root.notesStatus ? root.notesStatus.lines : []
+                    LabelText {
+                        required property var modelData
+                        objectName: "notesStatus_" + modelData.kind
+                        Layout.fillWidth: true
+                        font.pixelSize: Style.font.caption
+                        font.bold: modelData.level === "problem"
+                        color: modelData.level === "ok" ? root.colors.text : root.colors.selectedText
+                        opacity: modelData.level === "ok" ? 0.7 : 1
+                        wrapMode: Text.Wrap
+                        elide: Text.ElideNone
+                        maximumLineCount: 2
+                        text: modelData.text
+                    }
+                }
                 RowLayout {
                     visible: (root.managing || root.paged) && root.totalTags > 50
                     Layout.fillWidth: true
@@ -1620,7 +1646,7 @@ Item {
                     Pill {
                         visible: root.mode === "notes"
                         enabled: root.ready
-                        caption: strings.t("notesReview")
+                        caption: strings.t("notesReview") + (root.notesStatus?.review ? " (" + root.notesStatus.review + ")" : "")
                         shortcut: "Ctrl+R"
                         onClicked: root.run("notesReview")
                     }

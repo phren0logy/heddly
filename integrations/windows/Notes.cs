@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
@@ -18,6 +19,10 @@ namespace Heddly {
         string notes;
         string notesFolder = "", notesSource = "", notesWatch = "", notesSummary = "", notesDelivery = "", notesMessage = "";
         string[] notesVocabulary = new string[0];
+        // Heddly's status lines: this device, other devices and what waits
+        // for review, each with a level (ok, attention, problem).
+        readonly List<KeyValuePair<string, string>> notesStatus = new List<KeyValuePair<string, string>>();
+        int notesReview;
         bool notesMoved, notesPolling;
         DispatcherTimer notesTimer;
 
@@ -156,19 +161,55 @@ namespace Heddly {
                 if (i < 0) notesMoved = true;
                 Select(Math.Max(i, 0));
             } else if (rows.Count > 0) Select(0);
+            object state;
+            bool hasStatus = reply.TryGetValue("status", out state) && state is Json;
+            if (hasStatus) ReadNotesStatus((Json)state);
             if (notes == "list") {
                 notesVocabulary = Strings(reply, "tags").ToArray();
-                notesSummary = (string)reply["summary"];
+                // Newer Heddly sends the counts and the status lines apart.
+                notesSummary = (string)reply[hasStatus ? "counts" : "summary"];
+                if (!hasStatus) { notesStatus.Clear(); notesReview = 0; }
                 object delivery;
                 if (reply.TryGetValue("delivery", out delivery) && delivery is Json)
                     notesDelivery = (string)((Json)delivery)["text"];
             } else notesSummary = rows.Count == 0 ? "Nothing to review." : rows.Count + " to review";
             target.Text = notesFolder;
             target.ToolTip = notesFolder;
+            if (notes == "list")
+                help.Text = "↑ ↓ Select    Enter Open    Tab Filter by tag    Ctrl+N New    Ctrl+R Review" +
+                    (notesReview > 0 ? " (" + notesReview + ")" : "") + "    Ctrl+O Folder    Esc Back";
             var suggestion = notes == "list" ? NotesSuggestion() : null;
-            status.Text = (notesMessage != "" ? notesMessage + "\n" : "") + notesSummary + (notesDelivery != "" ? "\nLast note: " + notesDelivery : "") +
+            ShowNotesStatus((notesMessage != "" ? notesMessage + "\n" : "") + notesSummary,
+                (notesDelivery != "" ? "\nLast note: " + notesDelivery : "") +
                 (suggestion != null ? "    Tab to filter by " + suggestion : "") +
-                (notesMoved ? "\nThe list changed: the highlighted note is gone. Check the highlight before opening." : "");
+                (notesMoved ? "\nThe list changed: the highlighted note is gone. Check the highlight before opening." : ""));
+        }
+
+        void ReadNotesStatus(Json state) {
+            notesStatus.Clear();
+            object lines;
+            if (state.TryGetValue("lines", out lines) && lines is object[])
+                foreach (var item in (object[])lines) {
+                    var line = item as Json;
+                    if (line != null) notesStatus.Add(new KeyValuePair<string, string>((string)line["text"], (string)line["level"]));
+                }
+            object review;
+            notesReview = state.TryGetValue("review", out review) ? Convert.ToInt32(review) : 0;
+        }
+
+        // The counts, then one line each for this device, other devices and
+        // what waits for review. Problems are bold; fine lines are grey.
+        // System colours only, so high-contrast themes still read.
+        void ShowNotesStatus(string before, string after) {
+            status.Inlines.Clear();
+            status.Inlines.Add(new Run(before));
+            foreach (var line in notesStatus) {
+                var run = new Run("\n" + line.Key);
+                if (line.Value == "problem") run.FontWeight = FontWeights.Bold;
+                else if (line.Value == "ok") run.SetResourceReference(TextElement.ForegroundProperty, SystemColors.GrayTextBrushKey);
+                status.Inlines.Add(run);
+            }
+            status.Inlines.Add(new Run(after));
         }
 
         bool HandleNotes(Key key, ModifierKeys mods, bool repeat) {

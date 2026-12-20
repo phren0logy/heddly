@@ -106,7 +106,7 @@ pub enum Request {
 #[derive(Default)]
 pub struct Notes {
     /// Syncthing's last reading, per folder.
-    sync: Option<(PathBuf, Instant, String)>,
+    sync: Option<(PathBuf, Instant, Line)>,
 }
 
 impl Notes {
@@ -146,7 +146,12 @@ impl Notes {
             Request::NotesReview { folder } => {
                 let root = current(&folder)?;
                 let (view, state) = refresh(&root)?;
-                Ok(json!({"folder": root, "state": state, "review": review_rows(&view)?}))
+                let review = view.review(now())?;
+                let status = self.status(&root, state, &view, &review)?;
+                Ok(
+                    json!({"folder": root, "state": state, "review": rows_for(&review),
+                    "status": status}),
+                )
             }
             Request::NotesAdd {
                 folder,
@@ -230,21 +235,24 @@ impl Notes {
             .into_iter()
             .filter_map(|t| t["tag"].as_str().map(|s| json!(s)))
             .collect();
-        let review = review_rows(&view)?.len();
-        let mut summary = format!("{} · {} of {total} notes", root.display(), rows.len());
-        match state {
-            "online" => {}
-            "partial" => summary += " · some subfolders unreadable",
-            "stalled" => summary += " · folder not answering, showing last view",
-            _ => summary += " · folder offline, showing last view",
-        }
-        if review > 0 {
-            summary += &format!(" · {review} to review");
-        }
-        summary += &format!(" · {}", self.sync_line(&root));
+        let review = view.review(now())?;
+        let status = self.status(&root, state, &view, &review)?;
+        let counts = format!("{} · {} of {total} notes", root.display(), rows.len());
+        // Older pickers show only `summary`: keep every part in it.
+        let summary = std::iter::once(counts.clone())
+            .chain(
+                status["lines"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l["text"].as_str().map(str::to_owned)),
+            )
+            .collect::<Vec<_>>()
+            .join(" · ");
         let mut out = json!({
             "notes": true, "folder": root, "changed": changed, "state": state,
-            "rows": rows, "tags": vocabulary, "review": review, "summary": summary,
+            "rows": rows, "tags": vocabulary, "review": status["review"], "summary": summary,
+            "counts": counts, "status": status,
         });
         if let Some(id) = watch.filter(|_| !changed) {
             out["delivery"] = json!({"id": id, "text": delivery(&root, id)});
@@ -252,9 +260,35 @@ impl Notes {
         Ok(out)
     }
 
-    /// One short line: local only, or Syncthing and how many peers are
-    /// connected. Read at most every few seconds.
-    fn sync_line(&mut self, root: &Path) -> String {
+    /// What a picker shows about the folder, in three short lines: this
+    /// device's reading, other devices as far as Syncthing can prove, and
+    /// what waits for a person. Each line has a level: ok, attention or
+    /// problem. Nothing here changes a note.
+    fn status(&mut self, root: &Path, state: &str, view: &View, review: &Value) -> Result<Value> {
+        let local = local_line(state, view.checked()?, now());
+        let sync = self.sync(root);
+        let attention = review_line(review);
+        let lines: Vec<&Line> = [Some(&local), Some(&sync), attention.as_ref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let level = lines.iter().map(|l| l.level).max().unwrap_or(Level::Ok);
+        let count = |key: &str| review[key].as_array().map_or(0, Vec::len);
+        let conflicts = review["conflicts"].as_array().cloned().unwrap_or_default();
+        Ok(json!({
+            "level": level.name(),
+            "lines": lines.iter().map(|l| json!({"kind": l.kind, "level": l.level.name(), "text": l.text})).collect::<Vec<_>>(),
+            "review": rows_for(review).len(),
+            "conflicts": conflicts.iter().map(|c| c["copies"].as_array().map_or(0, Vec::len)).sum::<usize>(),
+            "missing_originals": conflicts.iter().filter(|c| c["missing"] == true).count(),
+            "case_collisions": count("case_collisions"),
+            "checked": view.checked()?,
+        }))
+    }
+
+    /// Other devices, from Syncthing's own reports. Read at most every few
+    /// seconds.
+    fn sync(&mut self, root: &Path) -> Line {
         if let Some((folder, at, line)) = &self.sync
             && folder == root
             && at.elapsed().as_secs() < SYNC_FRESH
@@ -263,24 +297,224 @@ impl Notes {
         }
         let folder = root.to_owned();
         let line = match bounded(3, move || Ok(syncthing::status(&folder, None))) {
-            Some(Ok(s)) if s["provider"] == "syncthing" => {
-                let devices = s["devices"].as_array().cloned().unwrap_or_default();
-                let up = devices.iter().filter(|d| d["connected"] == true).count();
-                let mut line = format!("Syncthing: {up} of {} devices connected", devices.len());
-                if s["watcher"] == false {
-                    line += ", watching for changes is off";
-                }
-                if s["paused"] == true {
-                    line += ", paused";
-                }
-                line
-            }
-            Some(Ok(_)) => "local only".into(),
-            _ => "sync status unknown".into(),
+            Some(Ok(s)) => sync_line(&s),
+            _ => Line::new(
+                "sync",
+                Level::Attention,
+                "Other devices: unknown, Syncthing did not answer",
+            ),
         };
         self.sync = Some((root.to_owned(), Instant::now(), line.clone()));
         line
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Level {
+    Ok,
+    Attention,
+    Problem,
+}
+
+impl Level {
+    fn name(self) -> &'static str {
+        match self {
+            Level::Ok => "ok",
+            Level::Attention => "attention",
+            Level::Problem => "problem",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Line {
+    kind: &'static str,
+    level: Level,
+    text: String,
+}
+
+impl Line {
+    fn new(kind: &'static str, level: Level, text: impl Into<String>) -> Self {
+        Line {
+            kind,
+            level,
+            text: text.into(),
+        }
+    }
+}
+
+fn ago(seconds: i64) -> String {
+    match seconds.max(0) {
+        s if s < 60 => "just now".into(),
+        s if s < 3600 => format!("{} min ago", s / 60),
+        s if s < 2 * 86400 => format!("{} h ago", s / 3600),
+        s => format!("{} days ago", s / 86400),
+    }
+}
+
+/// This device's own reading of the folder.
+fn local_line(state: &str, checked: Option<i64>, now: i64) -> Line {
+    let when = checked.map_or("never read in full".to_owned(), |t| {
+        format!("last read {}", ago(now - t))
+    });
+    match state {
+        "online" => Line::new(
+            "local",
+            Level::Ok,
+            format!(
+                "This device: folder read {}",
+                ago(now - checked.unwrap_or(now))
+            ),
+        ),
+        "partial" => Line::new(
+            "local",
+            Level::Attention,
+            format!("This device: some subfolders unreadable · {when}"),
+        ),
+        "stalled" => Line::new(
+            "local",
+            Level::Problem,
+            format!("This device: folder not answering, showing the last reading · {when}"),
+        ),
+        _ => Line::new(
+            "local",
+            Level::Problem,
+            format!("This device: folder offline, showing the last reading · {when}"),
+        ),
+    }
+}
+
+/// Other devices. Only a connected device that reports having everything
+/// counts as up to date; anything else is unknown or still arriving, never
+/// delivered.
+fn sync_line(s: &Value) -> Line {
+    match (s["provider"].as_str(), s["syncthing"].as_str()) {
+        (Some("syncthing"), _) => {}
+        (Some("local-only"), Some("running")) => {
+            return Line::new(
+                "sync",
+                Level::Ok,
+                "Other devices: none, Syncthing doesn't share this folder",
+            );
+        }
+        (Some("local-only"), _) => {
+            return Line::new(
+                "sync",
+                Level::Ok,
+                "Other devices: none seen, Syncthing isn't set up here",
+            );
+        }
+        _ => {
+            return Line::new(
+                "sync",
+                Level::Attention,
+                "Other devices: unknown, Heddly can't read Syncthing here",
+            );
+        }
+    }
+    if s["paused"] == true {
+        return Line::new(
+            "sync",
+            Level::Problem,
+            "Other devices: Syncthing has this folder paused, nothing is sent",
+        );
+    }
+    let devices = s["devices"].as_array().cloned().unwrap_or_default();
+    if devices.is_empty() {
+        return Line::new(
+            "sync",
+            Level::Ok,
+            "Other devices: none share this folder yet",
+        );
+    }
+    let mut parts = vec![];
+    let current = devices
+        .iter()
+        .filter(|d| {
+            d["connected"] == true
+                && d["remote_state"] == "valid"
+                && d["completion"].as_f64() == Some(100.0)
+        })
+        .count();
+    let catching = devices.iter().filter(|d| d["connected"] == true).count() - current;
+    let away = devices.len() - current - catching;
+    if current > 0 {
+        parts.push(format!("{current} confirmed up to date"));
+    }
+    if catching > 0 {
+        parts.push(format!("{catching} still receiving"));
+    }
+    if away > 0 {
+        parts.push(format!("{away} not connected, unknown"));
+    }
+    let mut text = format!("Other devices: {}", parts.join(", "));
+    let errors = s["errors"].as_i64().unwrap_or(0);
+    if errors > 0 {
+        text += &format!(" · Syncthing reports {errors} errors");
+    }
+    if s["watcher"] == false {
+        text += " · watching for changes is off";
+    }
+    let level = if errors > 0 {
+        Level::Problem
+    } else if current == 0 || s["watcher"] == false {
+        Level::Attention
+    } else {
+        Level::Ok
+    };
+    Line::new("sync", level, text)
+}
+
+/// What waits for a person, or nothing.
+fn review_line(review: &Value) -> Option<Line> {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let conflicts = list(&review["conflicts"]);
+    let copies: usize = conflicts
+        .iter()
+        .map(|c| c["copies"].as_array().map_or(0, Vec::len))
+        .sum();
+    let missing = conflicts.iter().filter(|c| c["missing"] == true).count();
+    let clashes = list(&review["case_collisions"]).len();
+    let total = rows_for(review).len();
+    if total == 0 {
+        return None;
+    }
+    let mut parts = vec![];
+    if copies > 0 {
+        let mut p = format!(
+            "{copies} conflicting {}",
+            if copies == 1 { "copy" } else { "copies" }
+        );
+        if missing > 0 {
+            p += &format!(" ({missing} with the original missing)");
+        }
+        parts.push(p);
+    }
+    if clashes > 0 {
+        parts.push(format!(
+            "{clashes} {} differing only in case",
+            if clashes == 1 { "name" } else { "names" }
+        ));
+    }
+    let rest = total
+        - conflicts
+            .iter()
+            .map(|c| c["copies"].as_array().map_or(0, Vec::len) + usize::from(c["missing"] != true))
+            .sum::<usize>()
+        - clashes;
+    if rest > 0 {
+        parts.push(format!("{rest} other"));
+    }
+    let level = if copies > 0 || clashes > 0 {
+        Level::Problem
+    } else {
+        Level::Attention
+    };
+    Some(Line::new(
+        "review",
+        level,
+        format!("To review: {} · open Review to decide", parts.join(", ")),
+    ))
 }
 
 /// The chosen folder, if it is the one the picker is showing.
@@ -318,6 +552,9 @@ fn delivery(root: &Path, path: &str) -> String {
     match bounded(3, move || Ok(syncthing::delivery(&folder, &path, None))) {
         Some(Ok(d)) => match d["delivery"].as_str() {
             Some("local-only") => "saved on this device · no sync peers".into(),
+            Some("unknown") => {
+                "saved on this device · delivery unknown, Syncthing can't be read".into()
+            }
             Some("delivered") => "saved on this device · delivered to every peer".into(),
             Some("partial") => "saved on this device · delivered to some peers".into(),
             _ if d["saved"] == "missing" => "not found on this device".into(),
@@ -329,8 +566,7 @@ fn delivery(root: &Path, path: &str) -> String {
 
 /// What needs a person's attention, one row per item. Rows with an id open
 /// that note.
-pub fn review_rows(view: &View) -> Result<Vec<Value>> {
-    let r = view.review(now())?;
+fn rows_for(r: &Value) -> Vec<Value> {
     let mut rows = vec![];
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     for c in list(&r["conflicts"]) {
@@ -388,5 +624,94 @@ pub fn review_rows(view: &View) -> Result<Vec<Value>> {
         rows.push(json!({"id": path, "name": format!("Incomplete: {path}"),
             "detail": i["problem"].as_str().unwrap_or("could not be read fully")}));
     }
-    Ok(rows)
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_device_says_how_fresh_its_reading_is() {
+        assert_eq!(
+            local_line("online", Some(100), 130).text,
+            "This device: folder read just now"
+        );
+        assert_eq!(local_line("online", Some(100), 130).level, Level::Ok);
+        let off = local_line("offline", Some(0), 7200);
+        assert_eq!(off.level, Level::Problem);
+        assert!(
+            off.text.contains("offline") && off.text.contains("last read 2 h ago"),
+            "{}",
+            off.text
+        );
+        assert!(
+            local_line("stalled", None, 5)
+                .text
+                .contains("never read in full")
+        );
+        assert_eq!(local_line("partial", Some(0), 300).level, Level::Attention);
+    }
+
+    #[test]
+    fn other_devices_are_confirmed_only_by_their_own_reports() {
+        let peer = |connected: bool, completion: f64, state: &str| json!({"connected": connected, "completion": completion, "remote_state": state});
+        let st = |devices: Vec<Value>| {
+            json!({"provider": "syncthing", "syncthing": "running", "paused": false, "watcher": true,
+                   "errors": 0, "devices": devices})
+        };
+        let line = sync_line(&st(vec![
+            peer(true, 100.0, "valid"),
+            peer(false, 100.0, "valid"),
+            peer(true, 40.0, "valid"),
+        ]));
+        assert_eq!(
+            line.text,
+            "Other devices: 1 confirmed up to date, 1 still receiving, 1 not connected, unknown"
+        );
+        assert_eq!(line.level, Level::Ok);
+        // An old 100% from a device that isn't connected proves nothing.
+        let line = sync_line(&st(vec![peer(false, 100.0, "valid")]));
+        assert_eq!(line.text, "Other devices: 1 not connected, unknown");
+        assert_eq!(line.level, Level::Attention);
+        // Connected, but its index isn't known yet.
+        assert!(
+            sync_line(&st(vec![peer(true, 100.0, "unknown")]))
+                .text
+                .contains("still receiving")
+        );
+        let unknown = sync_line(&json!({"provider": "unknown", "syncthing": "unavailable"}));
+        assert!(
+            unknown.text.contains("unknown") && unknown.level == Level::Attention,
+            "{}",
+            unknown.text
+        );
+        let none = sync_line(&json!({"provider": "local-only", "syncthing": "not-configured"}));
+        assert!(none.text.contains("isn't set up"), "{}", none.text);
+        let mut paused = st(vec![peer(true, 100.0, "valid")]);
+        paused["paused"] = json!(true);
+        assert_eq!(sync_line(&paused).level, Level::Problem);
+    }
+
+    #[test]
+    fn the_review_line_counts_conflicts_missing_originals_and_case_clashes() {
+        assert!(review_line(&json!({})).is_none());
+        let review = json!({
+            "conflicts": [
+                {"original": "a.md", "copies": ["a.sync-conflict-1.md", "a.sync-conflict-2.md"]},
+                {"original": "gone.md", "missing": true, "copies": ["gone.sync-conflict-1.md"]},
+            ],
+            "case_collisions": [["Card.md", "card.md"]],
+            "drafts": ["d.md"],
+        });
+        let line = review_line(&review).unwrap();
+        assert_eq!(
+            line.text,
+            "To review: 3 conflicting copies (1 with the original missing), 1 name differing only in case, 1 other · open Review to decide"
+        );
+        assert_eq!(line.level, Level::Problem);
+        let line = review_line(&json!({"drafts": ["d.md"]})).unwrap();
+        assert_eq!(line.text, "To review: 1 other · open Review to decide");
+        assert_eq!(line.level, Level::Attention);
+    }
 }

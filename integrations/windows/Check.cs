@@ -49,6 +49,9 @@ namespace Heddly {
             query.Text = folder;
             Handle(Key.Enter, ModifierKeys.None, false);
             await Until(() => notesFolder == folder && results.Items.Count == 4 && status.Text.Contains("4 of 4 notes"));
+            // Status: this device's reading and other devices on their own
+            // lines. No Syncthing here, so nothing claims delivery.
+            Require(status.Text.Contains("This device: folder read") && status.Text.Contains("Other devices: none seen"), "Status: " + status.Text);
             Require(!status.Text.Contains("umbrella") && !Rows.Any(r => r.Detail.Contains("umbrella")), "Note text reached the picker");
             var old = Rows.First(r => r.Id == "old.md");
             Require(old.Detail.Contains("deprecated") && old.Detail.Contains("replaced by orchard.md"), "Missing replacement: " + old.Detail);
@@ -63,6 +66,14 @@ namespace Heddly {
             File.WriteAllText(Path.Combine(folder, "orchard.sync-conflict-20261219-101010-ABCDEFG.md"), "---\ntype: Project\ntitle: Orchard\ntags: [sync]\n---\nOther text.\n");
             await Until(() => Rows.Any(r => r.Id == "arrived.md") && Selected.Id == "old.md" &&
                 Rows.First(r => r.Id == "orchard.md").Detail.Contains("has conflicting copies"), 15);
+            // A copy whose original is gone and names differing only in case
+            // are counted on the review line; nothing is changed. Windows
+            // folders usually ignore case, so the clash may not form here.
+            File.WriteAllText(Path.Combine(folder, "gone.sync-conflict-20261219-101010-ABCDEFG.md"), "---\ntype: Note\ntitle: Gone\n---\nKept.\n");
+            await Until(() => status.Text.Contains("2 conflicting copies (1 with the original missing)") &&
+                status.Text.Contains("open Review") && help.Text.Contains("Ctrl+R Review ("), 15);
+            File.Delete(Path.Combine(folder, "gone.sync-conflict-20261219-101010-ABCDEFG.md"));
+            await Until(() => status.Text.Contains("1 conflicting copy") && !status.Text.Contains("original missing"), 15);
             // The highlighted note disappears: Enter only warns, it never opens another.
             File.Delete(Path.Combine(folder, "old.md"));
             await Until(() => !Rows.Any(r => r.Id == "old.md") && notesMoved, 15);

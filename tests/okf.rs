@@ -765,9 +765,34 @@ fn graphical_pickers_get_the_whole_notes_workflow() {
     assert_eq!(ids(&list), ["kit.md", "orchard.md", "trial.md", "old.md"]);
     let summary = list["summary"].as_str().unwrap();
     assert!(
-        summary.contains("4 of 4 notes") && summary.contains("local only"),
+        summary.contains("4 of 4 notes") && summary.contains("Syncthing isn't set up here"),
         "{summary}"
     );
+    // Status: this device's own reading, then other devices as far as
+    // Syncthing can prove. Nothing set up here, so nothing claims delivery.
+    let status = &list["status"];
+    let lines = |status: &Value| -> Vec<(String, String, String)> {
+        status["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                let s = |k: &str| l[k].as_str().unwrap().to_owned();
+                (s("kind"), s("level"), s("text"))
+            })
+            .collect()
+    };
+    let first = lines(status);
+    assert_eq!(first[0].0, "local");
+    assert_eq!(first[0].2, "This device: folder read just now");
+    assert_eq!(first[1].0, "sync");
+    assert_eq!(
+        first[1].2,
+        "Other devices: none seen, Syncthing isn't set up here"
+    );
+    assert!(status["checked"].as_i64().is_some());
+    assert_eq!(list["counts"], format!("{folder} · 4 of 4 notes"));
+    assert_eq!(status["review"], list["review"]);
     let row = |reply: &Value, id: &str| -> Value {
         reply["rows"]
             .as_array()
@@ -819,6 +844,58 @@ fn graphical_pickers_get_the_whole_notes_workflow() {
             .contains("has conflicting copies")
     );
     assert!(!polled.to_string().contains("New from the phone"));
+    // A copy whose original is gone and names differing only in case: the
+    // review line counts them and points at Review. Nothing is changed.
+    let gone = personal.join("gone.sync-conflict-20261219-101010-ABCDEFG.md");
+    write(&gone, "---\ntype: Note\ntitle: Gone\n---\nKept.\n");
+    write(
+        &personal.join("Clash.md"),
+        "---\ntype: Note\ntitle: Clash\n---\nA.\n",
+    );
+    write(
+        &personal.join("clash.md"),
+        "---\ntype: Note\ntitle: clash\n---\nB.\n",
+    );
+    let both = fs::read_dir(&personal)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("clash.md")
+        })
+        .count();
+    let flagged = w.ask(json!({"op": "notes", "folder": folder}));
+    let status = &flagged["status"];
+    let last = lines(status).pop().unwrap();
+    assert_eq!(
+        (last.0.as_str(), last.1.as_str()),
+        ("review", "problem"),
+        "{last:?}"
+    );
+    assert!(
+        last.2
+            .contains("2 conflicting copies (1 with the original missing)")
+            && last.2.contains("open Review"),
+        "{last:?}"
+    );
+    assert_eq!(status["missing_originals"], 1);
+    if both == 2 {
+        assert!(last.2.contains("1 name differing only in case"), "{last:?}");
+        assert_eq!(status["case_collisions"], 1);
+    }
+    assert_eq!(status["level"], "problem");
+    assert!(gone.exists() && personal.join("clash.md").exists());
+    let reviewed = w.ask(json!({"op": "notes_review", "folder": folder}));
+    assert_eq!(reviewed["status"]["missing_originals"], 1);
+    for name in [
+        "gone.sync-conflict-20261219-101010-ABCDEFG.md",
+        "Clash.md",
+        "clash.md",
+    ] {
+        let _ = fs::remove_file(personal.join(name));
+    }
 
     // Review, with rows that open notes.
     let review = w.ask(json!({"op": "notes_review", "folder": folder}));
@@ -872,18 +949,25 @@ fn graphical_pickers_get_the_whole_notes_workflow() {
     fs::rename(&personal, &away).unwrap();
     let offline = w.ask(json!({"op": "notes", "folder": folder}));
     assert_eq!(offline["state"], "offline");
+    let local = &lines(&offline["status"])[0];
+    assert!(
+        local
+            .2
+            .starts_with("This device: folder offline, showing the last reading · last read"),
+        "{local:?}"
+    );
+    assert_eq!(local.1, "problem");
     assert!(
         offline["summary"]
             .as_str()
             .unwrap()
-            .contains("offline, showing last view")
+            .contains("folder offline")
     );
     assert!(ids(&offline).contains(&"kit.md".to_owned()));
     fs::rename(&away, &personal).unwrap();
-    assert_eq!(
-        w.ask(json!({"op": "notes", "folder": folder}))["state"],
-        "online"
-    );
+    let back = w.ask(json!({"op": "notes", "folder": folder}));
+    assert_eq!(back["state"], "online");
+    assert_eq!(lines(&back["status"])[0].1, "ok");
 
     // Switched elsewhere (here, by the CLI): the picker is told, and old ids
     // can't be opened.

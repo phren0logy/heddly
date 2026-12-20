@@ -728,7 +728,7 @@ impl View {
     /// Forget every cached file. The next scan reads them all again.
     pub fn clear(&self) -> Result<()> {
         self.db.execute_batch(
-            "BEGIN; DELETE FROM files; DELETE FROM meta WHERE key IN ('state','okf_version');",
+            "BEGIN; DELETE FROM files; DELETE FROM meta WHERE key IN ('state','okf_version','checked');",
         )?;
         self.db.execute(
             "INSERT OR REPLACE INTO meta VALUES('schema', ?1)",
@@ -745,6 +745,17 @@ impl View {
                 r.get(0)
             })
             .optional()?)
+    }
+
+    /// When this device last read the whole folder (Unix seconds), if ever.
+    pub fn checked(&self) -> Result<Option<i64>> {
+        let value: Option<String> = self
+            .db
+            .query_row("SELECT value FROM meta WHERE key='checked'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(value.and_then(|v| v.parse().ok()))
     }
 
     /// Every note, labelled for review. `now` is Unix seconds.
@@ -879,6 +890,10 @@ impl View {
             "partial"
         };
         tx.execute("INSERT OR REPLACE INTO meta VALUES('state', ?1)", [state])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta VALUES('checked', ?1)",
+            [now().to_string()],
+        )?;
         match &report.okf_version {
             Some(v) => tx.execute("INSERT OR REPLACE INTO meta VALUES('okf_version', ?1)", [v])?,
             None => tx.execute("DELETE FROM meta WHERE key='okf_version'", [])?,
