@@ -678,6 +678,14 @@ printf -- '---\ntype: Note\ntitle: Trial\nstatus: draft\nstale_after: 2026-12-18
 printf -- '---\nstandard: PortableAI\ndocument_type: persona\nspec_version: "0.3"\ndocument_name: Kit\ntype: Persona\ntitle: Kit\ntags: [persona]\n---\n## Private\n\nReminder: take the umbrella on Thursday.\n' > "$notes/kit.md"
 kit=$(sha256sum < "$notes/kit.md")
 heddly-overlay notes
+# The review section above leaves an unsaved edit; the picker resumes it
+# first. Discard it, then open the notes folder.
+if [[ -z ${HEDDLY_CHECK:-} ]]; then
+    expect '.mode=="edit" and .pending==null and (.message|contains("unfinished edit"))'
+    wtype -s 50 -k Escape
+    expect '.opened==false'
+    heddly-overlay notes
+fi
 expect '.mode=="notesFolder" and .pending==null'
 wtype -s 30 "$notes" -s 100 -k Return
 expect '.mode=="notes" and .pending==null and ([.rows[].id]==["kit.md","orchard.md","trial.md","old.md"])' 200
