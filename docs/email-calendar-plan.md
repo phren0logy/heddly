@@ -1,6 +1,8 @@
 # Tagging email and calendar events
 
-**Status: proposal, revised December 14, 2026.** Nothing here is built yet. See the [roadmap](roadmap.md). This version replaces a first draft that identified email by its `Message-ID` header. Two independent reviews showed that the available Gmail connector cannot read that header, and that the draft had no upgrade path for sync. The [changes from the first draft](#changes-from-the-first-draft) are listed at the end.
+**Status: largely superseded, December 19, 2026.** Heddly is moving to [OKF files](okf-direction.md). Email and events become cards. Capture through an agent (section 4) and the connector check still apply. The identity encoding, titles and upgrade sections do not.
+
+**Original status: proposal, revised December 14, 2026.** Nothing here is built yet. See the [roadmap](roadmap.md). This version replaces a first draft that identified email by its `Message-ID` header. Two independent reviews showed that the available Gmail connector cannot read that header, and that the draft had no upgrade path for sync. The [changes from the first draft](#changes-from-the-first-draft) are listed at the end.
 
 **Goal.** Tag an email or a calendar event like a file or a web page. A search for `home/kitchen` should show the contractor's quote, the supplier's web page, the delivery email and the site visit on the calendar.
 

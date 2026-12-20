@@ -1,5 +1,7 @@
 # Heddly roadmap
 
+**New direction, December 19, 2026.** Heddly is moving from its own database and sync engine to [ordinary OKF files on Strix](okf-direction.md). Run that plan's first experiments before further work on sync or storage below. The pickers, search and agent work carry over.
+
 ## 0.11 priorities, in order
 
 1. **AI agent integration.** Use the [Heddly skill](../integrations/agents/heddly/SKILL.md) and [agent workflow](agent-workflow.md) to narrow mixed results, explain matches and hand off a proposal without exposing targets or writing tags. Verify ambiguous results, partial pages, cancellation and unavailable review.
