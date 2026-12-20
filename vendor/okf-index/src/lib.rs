@@ -3,7 +3,10 @@ use caseless::Caseless;
 use chrono::{DateTime, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::UnicodeNormalization;
-use yaml_serde::Value;
+use yaml_rust2::{
+    Yaml as Value, YamlLoader,
+    parser::{Event, Parser},
+};
 
 pub fn fold(s: &str) -> String {
     s.nfd().default_case_fold().nfc().collect()
@@ -56,9 +59,9 @@ impl std::error::Error for ParseError {}
 
 fn scalar(v: &Value) -> Option<String> {
     match v {
-        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
+        Value::String(s) | Value::Real(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        Value::Integer(n) => Some(n.to_string()),
+        Value::Boolean(b) => Some(b.to_string()),
         _ => None,
     }
 }
@@ -85,7 +88,7 @@ fn deadline(s: &str) -> Option<(i64, u32)> {
 /// Non-concepts return None. Malformed metadata is never treated as stable.
 pub fn parse(filename: &str, prefix: &[u8], now_unix: i64) -> Result<Option<Metadata>, ParseError> {
     let name = filename.rsplit(['/', '\\']).next().unwrap_or("");
-    if name.eq_ignore_ascii_case("index.md") || name.eq_ignore_ascii_case("log.md") {
+    if matches!(name, "index.md" | "log.md") {
         return Ok(None);
     }
     let raw = prefix.strip_prefix(b"\xef\xbb\xbf").unwrap_or(prefix);
@@ -113,11 +116,42 @@ pub fn parse(filename: &str, prefix: &[u8], now_unix: i64) -> Result<Option<Meta
         return Err(ParseError::Unclosed);
     }
     let yaml = std::str::from_utf8(&body[..len]).map_err(|_| ParseError::InvalidUtf8)?;
-    let v: Value = yaml_serde::from_str(yaml).map_err(|_| ParseError::InvalidYaml)?;
+    // The YAML loader clones aliases. Bound depth before recursive loading
+    // and accept aliases only for scalars, within a shared byte budget.
+    let mut parser = Parser::new_from_str(yaml);
+    let mut depth = 0;
+    let mut anchors = BTreeMap::new();
+    let mut remaining = 256 * 1024usize;
+    loop {
+        match parser.next_token().map_err(|_| ParseError::InvalidYaml)?.0 {
+            Event::StreamEnd => break,
+            Event::MappingStart(..) | Event::SequenceStart(..) => {
+                depth += 1;
+                if depth > 64 {
+                    return Err(ParseError::TooLarge);
+                }
+            }
+            Event::MappingEnd | Event::SequenceEnd => depth -= 1,
+            Event::Scalar(s, _, id, _) if id != 0 => {
+                anchors.insert(id, s.len());
+            }
+            Event::Alias(id) => {
+                let size = anchors.get(&id).ok_or(ParseError::InvalidYaml)?;
+                remaining = remaining.checked_sub(*size).ok_or(ParseError::TooLarge)?;
+            }
+            _ => {}
+        }
+    }
+    let docs = YamlLoader::load_from_str(yaml).map_err(|_| ParseError::InvalidYaml)?;
+    let v = match docs.as_slice() {
+        [] => return Ok(None),
+        [doc] => doc,
+        _ => return Err(ParseError::InvalidYaml),
+    };
     if v.is_null() {
         return Ok(None);
     }
-    if !v.is_mapping() {
+    if v.as_hash().is_none() {
         return Err(ParseError::NotMapping);
     }
     let Some(kind) = scalar(&v["type"]) else {
@@ -125,7 +159,7 @@ pub fn parse(filename: &str, prefix: &[u8], now_unix: i64) -> Result<Option<Meta
     };
     let tags = &v["tags"];
     let tags = unique(
-        tags.as_sequence()
+        tags.as_vec()
             .map(Vec::as_slice)
             .unwrap_or(std::slice::from_ref(tags))
             .iter()
