@@ -164,7 +164,10 @@ fn choose_browse_and_review_the_pilot_collection() {
     assert_eq!(paths(&all), ["kit.md", "orchard.md", "trial.md", "old.md"]);
     let trial = note(&all, "trial.md");
     assert_eq!(trial["lifecycle"], "draft");
-    assert_eq!(trial["labels"], serde_json::json!(["overdue"]));
+    assert_eq!(
+        trial["labels"],
+        serde_json::json!(["pending-review", "overdue"])
+    );
     let old = note(&all, "old.md");
     assert_eq!(
         (old["lifecycle"].as_str(), old["replacement"].as_str()),
@@ -172,14 +175,26 @@ fn choose_browse_and_review_the_pilot_collection() {
     );
     assert_eq!(note(&all, "kit.md")["type"], "Persona");
     assert_eq!(note(&all, "orchard.md")["type"], "Project");
+    // OKF 5.4: current is stable plus drafts pending review; only stable is
+    // ready. Retired notes are history and lead to their replacement.
     assert_eq!(
         paths(&env.okf(&["find", "--current"])),
+        ["kit.md", "orchard.md", "trial.md"]
+    );
+    assert_eq!(
+        paths(&env.okf(&["find", "--stable"])),
         ["kit.md", "orchard.md"]
     );
     assert_eq!(paths(&env.okf(&["find", "SYNC"])), ["orchard.md", "old.md"]);
+    let synced = env.okf(&["find", "sync", "--current"]);
+    assert_eq!(paths(&synced), ["orchard.md"]);
     assert_eq!(
-        paths(&env.okf(&["find", "sync", "--current"])),
-        ["orchard.md"]
+        note(&synced, "orchard.md")["replaces"],
+        serde_json::json!(["old.md"])
+    );
+    assert!(
+        env.fails(&["find", "--current", "--stable"])
+            .contains("cannot be used with")
     );
 
     let review = env.okf(&["review"]);
@@ -370,7 +385,14 @@ fn new_notes_are_saved_locally_and_never_overwrite() {
     );
     let all = env.okf(&["find"]);
     assert_eq!(note(&all, ppath)["lifecycle"], "draft");
-    assert!(!paths(&env.okf(&["find", "--current"])).contains(&ppath.to_owned()));
+    assert!(!paths(&env.okf(&["find", "--stable"])).contains(&ppath.to_owned()));
+    let current = env.okf(&["find", "--current"]);
+    assert!(
+        note(&current, ppath)["labels"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("pending-review"))
+    );
     assert!(
         env.okf(&["review"])["drafts"]
             .as_array()
@@ -489,7 +511,7 @@ fn watch_shows_incoming_changes_and_collection_switches_without_leaks() {
     let partial = w.until(|v| v["event"] == "changed" && v["path"] == "trial.md");
     assert_eq!(
         partial.last().unwrap()["note"]["labels"],
-        serde_json::json!(["overdue", "incomplete"])
+        serde_json::json!(["pending-review", "overdue", "incomplete"])
     );
     // Switching the chosen folder starts over with only the new folder.
     env.okf(&["use", starter.to_str().unwrap()]);
@@ -739,6 +761,139 @@ fn ids(reply: &Value) -> Vec<String> {
 }
 
 #[test]
+fn lifecycle_follows_okf_5_4() {
+    let env = Env::new();
+    let folder = env.path("Lifecycle");
+    write(&folder.join("index.md"), "---\nokf_version: \"0.3\"\n---\n");
+    let put = |name: &str, front: &str| {
+        write(
+            &folder.join(name),
+            &format!("---\ntype: Note\ntags: [party]\n{front}---\nText.\n"),
+        );
+    };
+    put("ready.md", "");
+    put("plan.md", "status: stable\n");
+    put("proposal.md", "status: draft\n");
+    put("archived.md", "status: archived\n");
+    // Retired; its replacement is a draft awaiting review.
+    put(
+        "old-time.md",
+        "status: deprecated\nsuperseded_by: proposal.md\n",
+    );
+    // Retired; its replacement is stable and has other tags.
+    write(
+        &folder.join("new-venue.md"),
+        "---\ntype: Note\ntags: [venue]\n---\nText.\n",
+    );
+    put(
+        "old-venue.md",
+        "status: deprecated\nsuperseded_by: new-venue.md\n",
+    );
+    // Retired into an unknown status: still broken.
+    put(
+        "old-other.md",
+        "status: deprecated\nsuperseded_by: archived.md\n",
+    );
+    let before: Vec<(String, String)> = [
+        "ready.md",
+        "plan.md",
+        "proposal.md",
+        "archived.md",
+        "old-time.md",
+    ]
+    .iter()
+    .map(|n| (n.to_string(), fs::read_to_string(folder.join(n)).unwrap()))
+    .collect();
+    env.okf(&["use", folder.to_str().unwrap()]);
+
+    // History: everything, stable first, retired last, unknown status raw.
+    let all = env.okf(&["find", "party"]);
+    assert_eq!(
+        paths(&all),
+        [
+            "plan.md",
+            "ready.md",
+            "proposal.md",
+            "archived.md",
+            "old-other.md",
+            "old-time.md",
+            "old-venue.md"
+        ]
+    );
+    assert_eq!(note(&all, "ready.md")["lifecycle"], "stable");
+    assert_eq!(
+        note(&all, "proposal.md")["labels"],
+        serde_json::json!(["pending-review"])
+    );
+    assert_eq!(
+        (
+            note(&all, "archived.md")["lifecycle"].as_str(),
+            note(&all, "archived.md")["labels"].clone()
+        ),
+        (Some("archived"), serde_json::json!(["unknown-status"]))
+    );
+    let old_time = note(&all, "old-time.md");
+    assert_eq!(
+        old_time["labels"],
+        serde_json::json!(["replacement-pending-review"])
+    );
+    assert_eq!(old_time["replacement"], "proposal.md");
+    assert_eq!(note(&all, "old-venue.md")["replacement"], "new-venue.md");
+    assert_eq!(
+        note(&all, "old-other.md")["labels"],
+        serde_json::json!(["replacement-not-current"])
+    );
+
+    // Current: stable and drafts; retired notes lead to their replacement,
+    // even one without the searched tag. Unknown statuses are left out.
+    let current = env.okf(&["find", "party", "--current"]);
+    assert_eq!(
+        paths(&current),
+        ["new-venue.md", "plan.md", "ready.md", "proposal.md"]
+    );
+    assert_eq!(
+        note(&current, "new-venue.md")["replaces"],
+        serde_json::json!(["old-venue.md"])
+    );
+    assert_eq!(
+        note(&current, "proposal.md")["replaces"],
+        serde_json::json!(["old-time.md"])
+    );
+    assert_eq!(note(&current, "proposal.md")["lifecycle"], "draft");
+    // Ready: stable only. A draft replacement isn't offered as ready.
+    let ready = env.okf(&["find", "party", "--stable"]);
+    assert_eq!(paths(&ready), ["new-venue.md", "plan.md", "ready.md"]);
+
+    // Review: a draft replacement is pending review, not broken.
+    let review = env.okf(&["review"]);
+    assert_eq!(
+        review["pending_replacements"],
+        serde_json::json!([{"path": "old-time.md", "replacement": "proposal.md"}])
+    );
+    let broken: Vec<&str> = review["replacements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(broken, ["old-other.md"]);
+    assert_eq!(review["drafts"], serde_json::json!(["proposal.md"]));
+    assert_eq!(
+        review["other_status"],
+        serde_json::json!([{"path": "archived.md", "status": "archived"}])
+    );
+
+    // Nothing was approved or edited.
+    for (name, text) in before {
+        assert_eq!(
+            fs::read_to_string(folder.join(&name)).unwrap(),
+            text,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn graphical_pickers_get_the_whole_notes_workflow() {
     use serde_json::json;
     let env = Env::new();
@@ -807,7 +962,7 @@ fn graphical_pickers_get_the_whole_notes_workflow() {
         row(&list, "trial.md")["detail"]
             .as_str()
             .unwrap()
-            .contains("draft · overdue for review")
+            .contains("draft · pending review · overdue for review")
     );
     assert!(
         row(&list, "old.md")["detail"]

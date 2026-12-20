@@ -13,24 +13,36 @@ pub struct Entry {
     /// `draft`, `stable`, `deprecated`, or the raw value when it is something
     /// else (which OKF 5.4 says is not stable).
     pub lifecycle: String,
-    /// Short labels for review: `overdue`, `stale-after-malformed`,
-    /// `incomplete`, `conflict-copy`, `has-conflict-copies`,
-    /// `replacement-missing`, `replacement-circular`, `replacement-outside`,
+    /// Short labels for review: `pending-review` (a draft), `unknown-status`,
+    /// `overdue`, `stale-after-malformed`, `incomplete`, `conflict-copy`,
+    /// `has-conflict-copies`, `replacement-pending-review` (the chain ends
+    /// at a draft), and the broken-chain labels `replacement-missing`,
+    /// `replacement-circular`, `replacement-outside`,
     /// `replacement-not-current`, `replacement-external`.
     pub labels: Vec<&'static str>,
-    /// Where `superseded_by` finally leads, when it resolves.
+    /// Where `superseded_by` finally leads, when it resolves to a stable
+    /// note or to a draft awaiting review.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replacement: Option<String>,
+    /// In a filtered search: the retired notes whose `superseded_by` chain
+    /// led here (OKF 5.4).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
     /// For a conflict copy, the note it is a copy of. For an original, its copies.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
 }
 
 impl Entry {
-    /// Is this note current knowledge (OKF 5.4) and free of problems a
-    /// reader should see first?
-    pub fn current(&self) -> bool {
+    /// Ready for use (OKF 5.4 `stable`, also when `status` is absent).
+    pub fn ready(&self) -> bool {
         self.lifecycle == "stable"
+    }
+
+    /// Current knowledge: stable, or a draft awaiting review. Deprecated
+    /// notes and unknown statuses are not current.
+    pub fn current(&self) -> bool {
+        self.ready() || self.lifecycle == "draft"
     }
 }
 
@@ -249,6 +261,11 @@ pub fn annotate(concepts: Vec<Concept>, now: i64, version: Option<&str>) -> Vec<
             None => "stable".to_owned(),
             Some(s) => s.to_owned(),
         };
+        match lifecycle.as_str() {
+            "stable" | "deprecated" => {}
+            "draft" => labels.push("pending-review"),
+            _ => labels.push("unknown-status"),
+        }
         if let Some(stale) = &c.stale_after {
             match timestamp(stale) {
                 Some(t) if now >= t => labels.push("overdue"),
@@ -304,6 +321,12 @@ pub fn annotate(concepts: Vec<Concept>, now: i64, version: Option<&str>) -> Vec<
                                 value = v.clone();
                             }
                             (None | Some("stable"), _) => break,
+                            // A draft is the proposed replacement: pending
+                            // review, not broken. Nothing approves it here.
+                            (Some("draft"), _) => {
+                                labels.push("replacement-pending-review");
+                                break;
+                            }
                             _ => {
                                 labels.push("replacement-not-current");
                                 break;
@@ -318,6 +341,7 @@ pub fn annotate(concepts: Vec<Concept>, now: i64, version: Option<&str>) -> Vec<
             lifecycle,
             labels,
             replacement,
+            replaces: vec![],
             conflicts,
         });
     }
@@ -429,6 +453,7 @@ mod tests {
                 later,
                 bad,
                 c("odd.md", Some("archived"), None),
+                c("toodd.md", Some("deprecated"), Some("odd.md")),
             ],
             now,
             Some("0.3"),
@@ -455,14 +480,25 @@ mod tests {
         assert_eq!(get("gone.md").labels, ["replacement-missing"]);
         assert_eq!(get("up.md").labels, ["replacement-outside"]);
         assert_eq!(get("web.md").labels, ["replacement-external"]);
-        assert_eq!(get("draftnext.md").labels, ["replacement-not-current"]);
+        // A chain ending at a draft is pending review, not broken; the
+        // draft is named but nothing makes it current or ready.
+        assert_eq!(get("draftnext.md").labels, ["replacement-pending-review"]);
+        assert_eq!(get("draftnext.md").replacement.as_deref(), Some("trial.md"));
+        // An unknown status at the end of a chain is still not current.
+        assert_eq!(get("toodd.md").labels, ["replacement-not-current"]);
         assert_eq!(get("encoded.md").replacement.as_deref(), Some("my note.md"));
         assert_eq!(
             (
                 get("trial.md").lifecycle.as_str(),
                 get("trial.md").labels.as_slice()
             ),
-            ("draft", ["overdue"].as_slice())
+            ("draft", ["pending-review", "overdue"].as_slice())
+        );
+        assert!(get("trial.md").current() && !get("trial.md").ready());
+        assert!(get("orchard.md").ready() && get("orchard.md").current());
+        assert!(
+            !get("old.md").current(),
+            "deprecated is history, not current"
         );
         assert!(get("later.md").labels.is_empty() && get("later.md").current());
         assert_eq!(
@@ -470,6 +506,14 @@ mod tests {
             ["stale-after-malformed", "overdue"]
         );
         assert!(!get("odd.md").current(), "unknown status is not stable");
+        assert_eq!(
+            (
+                get("odd.md").lifecycle.as_str(),
+                get("odd.md").labels.as_slice()
+            ),
+            ("archived", ["unknown-status"].as_slice()),
+            "the raw value is kept"
+        );
         // A 0.2 bundle may mean root-relative.
         let legacy = annotate(
             vec![

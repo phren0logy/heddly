@@ -22,7 +22,7 @@ The Linux, macOS and Windows pickers have a notes mode that works like the termi
 - **Choose the folder:** paste or type its path and press Enter, or press Ctrl+O (Cmd+O on macOS) for a folder dialog. The choice is shared with `heddly okf use`. If another window or the command line switches folders, the open list resets to the new folder and says so.
 - **Browse:** type to filter by title or path. Tab filters by the suggested tag and Backspace removes the last tag filter. Enter opens the highlighted note in your usual app. Each row shows the path, the type when it isn't Note, the lifecycle (draft, deprecated, overdue for review), conflicts and "replaced by" links. Note text is never shown or sent to the picker.
 - **Live updates:** the list rereads the folder every few seconds. The highlight stays on the same note. If that note disappears, Enter only warns and never opens a different note.
-- **Review:** Ctrl+R (Cmd+R) lists conflicting copies, broken replacements, overdue notes, drafts and incomplete notes.
+- **Review:** Ctrl+R (Cmd+R) lists conflicting copies, broken replacements, replacements that are drafts pending review, overdue notes, drafts, unknown statuses (shown as written) and incomplete notes. Rows show a draft as "pending review", never as broken or approved.
 - **New note:** Ctrl+N (Cmd+N) and type a title. Choose **Save as a note**, or **Save as a draft proposal** about the note that was highlighted (on macOS, a checkbox in the save dialog). Proposals get `status: draft` and a relative link to their source, under `Proposals/` when that folder exists; plain notes go in `Inbox/` when it exists. The status line says whether it was saved only on this device or also delivered to Syncthing peers.
 - **Status:** under the search field, the folder and how many notes match, then up to three short lines. Lines that need a look stand out: bold for problems, the accent colour (orange on macOS) for things to check, grey when all is well.
   - **This device:** when this device last read the folder ("folder read just now"), or that the folder is offline or not answering and the list is the last reading, with its age.
@@ -43,7 +43,7 @@ Tested so far, on synthetic notes only:
 ```
 heddly okf use [FOLDER] [--clear]         # choose the folder, show it, or forget it
 heddly okf scan [--rebuild]               # reread the folder; --rebuild starts the index fresh
-heddly okf find [TAG]... [--exact] [--current] [--cached] [--limit N]
+heddly okf find [TAG]... [--exact] [--current | --stable] [--cached] [--limit N]
 heddly okf tags [--cached]
 heddly okf review [--cached]              # what needs a person's attention
 heddly okf watch [--interval SECONDS]     # follow changes as they happen
@@ -64,7 +64,9 @@ All commands print JSON. Options that work with any command:
 
 What each command does:
 
-- `find` lists notes that have every listed tag, or all notes when no tag is given. `work` also finds `work/clients` unless `--exact` is set. Matching ignores case and Unicode form. Stable notes come first, then drafts, other statuses and deprecated notes. `--current` keeps only stable notes.
+- `find` lists notes that have every listed tag, or all notes when no tag is given. `work` also finds `work/clients` unless `--exact` is set. Matching ignores case and Unicode form. Stable notes come first, then drafts, other statuses and deprecated notes. Without a filter, the list is the full history, retired notes included.
+  - `--current` keeps current knowledge (OKF §5.4): stable notes and drafts. Drafts carry the `pending-review` label. Deprecated notes and unknown statuses are left out, but a matching deprecated note leads to its replacement: the note its `superseded_by` chain reaches is included, with `replaces` naming the retired note, even when it doesn't have the searched tag.
+  - `--stable` keeps only notes ready for use: `status: stable` or no status. A draft replacement isn't offered here.
 - `add` creates a new note: `type: Note`, a `title`, optional `tags` and an optional `resource`. A note with a `resource` is a card for that URL or file.
   - `--draft` saves it as a proposal with `status: draft`.
   - `--source` names the note or URL the proposal came from and implies `--draft`. Give a note's path from the folder root. Heddly writes it under `sources` as a `resource`, relative to the new note: for example `../orchard.md` from a note in `Proposals/`. The source must exist in the folder. It is never changed.
@@ -76,17 +78,18 @@ Each note in `find` has a `lifecycle` and a list of `labels`:
 
 | Lifecycle or label | Meaning |
 | --- | --- |
-| `stable` | The default when `status` is missing. |
-| `draft` | A proposal. Not current. |
-| `deprecated` | Kept for the record. `replacement` names the note that replaces it, following chains. |
-| any other status | Treated as not current. |
+| `stable` | The default when `status` is missing. Ready for use. |
+| `draft` | Not yet reviewed. Current but not ready; labelled `pending-review`. Heddly never approves it. |
+| `deprecated` | Kept for links and history. Not current. `replacement` names the note that replaces it, following chains. |
+| any other status | Kept as written in `lifecycle`, labelled `unknown-status`, and never treated as current. |
+| `replacement-pending-review` | A deprecated note whose `superseded_by` chain ends at a draft. Not broken: the draft waits for a person's review. `replacement` names the draft. |
 | `overdue` | `stale_after` has passed, so the note may be out of date. This says nothing about whether anyone checked it. |
 | `stale-after-malformed` | `stale_after` can't be read, so the note is also treated as overdue. |
 | `incomplete` | The file couldn't be read fully this time, for example while it was still arriving. The last good reading is shown. |
 | `conflict-copy`, `has-conflict-copies` | A sync tool kept two versions. Both stay. |
-| `replacement-missing`, `-circular`, `-outside`, `-external`, `-not-current` | A `superseded_by` chain that can't be followed to a current note in this folder. |
+| `replacement-missing`, `-circular`, `-outside`, `-external`, `-not-current` | A `superseded_by` chain that can't be followed to a stable note or a draft in this folder. |
 
-`review` gathers the same things into lists: conflicting copies, broken replacement chains, overdue notes, drafts, other statuses and incomplete files. Heddly never resolves, retires or promotes anything, and merges only on the one device chosen for it (see [Merging conflict copies](#merging-conflict-copies-pilot)). A person decides the rest. `review` also lists `case_collisions`: names in the folder that differ only in upper and lower case.
+`review` gathers the same things into lists: conflicting copies, broken replacement chains, replacements pending review (`pending_replacements`), overdue notes, drafts, other statuses with their raw value, and incomplete files. Heddly never resolves, retires or promotes anything, and merges only on the one device chosen for it (see [Merging conflict copies](#merging-conflict-copies-pilot)). A person decides the rest. `review` also lists `case_collisions`: names in the folder that differ only in upper and lower case.
 
 ## What Heddly reads
 

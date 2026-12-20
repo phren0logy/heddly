@@ -695,7 +695,7 @@ expect '(.notesSummary|contains("4 of 4 notes")) and (.guide|contains("Ctrl+N"))
 expect '([.notesStatus.lines[].kind][:2]==["local","sync"]) and (.notesStatus.lines[0].text|contains("folder read")) and (.notesStatus.lines[1].text|contains("isn'"'"'t set up")) and .notesStatusShown==(.notesStatus.lines|length)'
 if state | grep -q umbrella; then echo "note text reached the overlay"; exit 1; fi
 state | jq -e '.rows[] | select(.id=="old.md") | .detail | contains("deprecated") and contains("replaced by orchard.md")' >/dev/null
-state | jq -e '.rows[] | select(.id=="trial.md") | .detail | contains("draft · overdue for review")' >/dev/null
+state | jq -e '.rows[] | select(.id=="trial.md") | .detail | contains("draft · pending review · overdue for review")' >/dev/null
 wtype -s 50 syn -s 200 -k Tab
 expect '.notesPins==["sync"] and ([.rows[].id]==["orchard.md","old.md"]) and .pending==null' 200
 wtype -s 50 -k Down

@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
@@ -98,9 +98,13 @@ enum Action {
         tags: Vec<String>,
         #[arg(long)]
         exact: bool,
-        /// Only stable notes: no drafts, deprecated or other statuses.
-        #[arg(long)]
+        /// Only current notes (OKF 5.4): stable, and drafts labelled
+        /// pending-review. Retired notes lead to their replacement.
+        #[arg(long, conflicts_with = "stable")]
         current: bool,
+        /// Only notes ready for use: stable, or with no status.
+        #[arg(long)]
+        stable: bool,
         /// Use the view as it is, without reading the folder.
         #[arg(long)]
         cached: bool,
@@ -323,12 +327,20 @@ impl Options {
                 tags,
                 exact,
                 current,
+                stable,
                 cached,
                 limit,
             } => {
                 let folder = self.folder()?;
                 let (view, report) = self.refresh(&folder, *cached)?;
-                let notes = view.find(tags, *exact, *current, (*limit).into(), now())?;
+                let only = if *stable {
+                    Only::Ready
+                } else if *current {
+                    Only::Current
+                } else {
+                    Only::All
+                };
+                let notes = view.find(tags, *exact, only, (*limit).into(), now())?;
                 json!({"folder": folder, "state": report.state, "reason": report.reason, "notes": notes})
             }
             Action::Tags { cached } => {
@@ -655,6 +667,17 @@ pub struct Report {
     /// The OKF version this reader follows. Other versions are read best-effort (OKF 12).
     pub reader: &'static str,
     pub skipped: Vec<Skipped>,
+}
+
+/// Which notes a search keeps (OKF 5.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Only {
+    /// Every note, retired ones included: the change history.
+    All,
+    /// Stable notes and drafts (labelled pending-review).
+    Current,
+    /// Stable notes only: ready for use.
+    Ready,
 }
 
 pub struct View {
@@ -1021,12 +1044,14 @@ impl View {
 
     /// Notes with all of `tags` (all notes when empty). Stable notes come
     /// first, then drafts, other statuses and deprecated notes. Labels say
-    /// what to check before relying on a note.
+    /// what to check before relying on a note. When filtering to current or
+    /// ready notes, a matching retired note is replaced by the note its
+    /// `superseded_by` chain leads to, if that passes the filter (OKF 5.4).
     pub fn find(
         &self,
         tags: &[String],
         exact: bool,
-        current: bool,
+        only: Only,
         limit: usize,
         now: i64,
     ) -> Result<Vec<Entry>> {
@@ -1043,11 +1068,36 @@ impl View {
             .into_iter()
             .map(str::to_owned)
             .collect();
+        let keep = |e: &Entry| match only {
+            Only::All => true,
+            Only::Current => e.current(),
+            Only::Ready => e.ready(),
+        };
+        // Retired matches lead to their replacement: replacement -> retired.
+        let mut via: HashMap<String, Vec<String>> = HashMap::new();
+        if only != Only::All {
+            for e in entries.iter().filter(|e| found.contains(&e.concept.path)) {
+                if let Some(r) = e
+                    .replacement
+                    .as_ref()
+                    .filter(|_| e.lifecycle == "deprecated")
+                {
+                    via.entry(r.clone())
+                        .or_default()
+                        .push(e.concept.path.clone());
+                }
+            }
+        }
         let mut hits: Vec<Entry> = entries
             .into_iter()
-            .filter(|e| !current || e.current())
-            .filter(|e| found.contains(&e.concept.path))
+            .filter(|e| {
+                (found.contains(&e.concept.path) || via.contains_key(&e.concept.path)) && keep(e)
+            })
             .collect();
+        for e in &mut hits {
+            e.replaces = via.remove(&e.concept.path).unwrap_or_default();
+            e.replaces.sort();
+        }
         hits.sort_by(|a, b| {
             rank(a)
                 .cmp(&rank(b))
@@ -1083,9 +1133,19 @@ impl View {
         let replacements: Vec<serde_json::Value> = entries
             .iter()
             .filter_map(|e| {
-                let problem = e.labels.iter().find(|l| l.starts_with("replacement-"))?;
+                let problem = e
+                    .labels
+                    .iter()
+                    .find(|l| l.starts_with("replacement-") && **l != "replacement-pending-review")?;
                 Some(json!({"path": e.concept.path, "superseded_by": e.concept.superseded_by, "problem": problem}))
             })
+            .collect();
+        // Retired notes whose replacement is a draft: waiting for a person
+        // to review the draft. Not broken, and never approved here.
+        let pending: Vec<serde_json::Value> = entries
+            .iter()
+            .filter(|e| has(e, "replacement-pending-review"))
+            .map(|e| json!({"path": e.concept.path, "replacement": e.replacement}))
             .collect();
         let overdue: Vec<serde_json::Value> = entries
             .iter()
@@ -1114,9 +1174,15 @@ impl View {
             "case_collisions": collisions,
             "conflicts": conflicts,
             "replacements": replacements,
+            "pending_replacements": pending,
             "overdue": overdue,
             "drafts": paths(&|e| e.lifecycle == "draft"),
-            "other_status": paths(&|e| !matches!(e.lifecycle.as_str(), "draft" | "stable" | "deprecated")),
+            // Shown with their raw value (OKF 5.4); never treated as current.
+            "other_status": entries
+                .iter()
+                .filter(|e| has(e, "unknown-status"))
+                .map(|e| json!({"path": e.concept.path, "status": e.lifecycle}))
+                .collect::<Vec<_>>(),
             "incomplete": incomplete,
         }))
     }
@@ -1722,9 +1788,10 @@ mod tests {
             (State::Online, 2, 1)
         );
         assert_eq!(report.okf_version.as_deref(), Some("0.3"));
-        let find = |tags: &[&str], exact, current| {
+        let find = |tags: &[&str], exact, current: bool| {
             let tags: Vec<String> = tags.iter().map(|s| s.to_string()).collect();
-            v.find(&tags, exact, current, 50, 0).unwrap()
+            let only = if current { Only::Current } else { Only::All };
+            v.find(&tags, exact, only, 50, 0).unwrap()
         };
         assert_eq!(paths(&find(&["work"], false, false)), ["a.md", "deep/b.md"]);
         assert_eq!(paths(&find(&["WORK"], true, false)), ["deep/b.md"]);
@@ -1751,7 +1818,7 @@ mod tests {
         let report = v.scan().unwrap();
         let skipped: Vec<&str> = report.skipped.iter().map(|s| s.path.as_str()).collect();
         assert_eq!(skipped, ["a.md", "new.md"]);
-        let one = v.find(&["one".into()], false, false, 50, 0).unwrap();
+        let one = v.find(&["one".into()], false, Only::All, 50, 0).unwrap();
         assert_eq!(paths(&one), ["a.md"]);
         assert!(one[0].concept.problem.is_some());
         // Once complete, the new version replaces it.
@@ -1760,11 +1827,11 @@ mod tests {
         let report = v.scan().unwrap();
         assert!(report.skipped.is_empty());
         assert_eq!(
-            paths(&v.find(&["two".into()], false, false, 50, 0).unwrap()),
+            paths(&v.find(&["two".into()], false, Only::All, 50, 0).unwrap()),
             ["a.md"]
         );
         assert_eq!(
-            paths(&v.find(&["one".into()], false, false, 50, 0).unwrap()),
+            paths(&v.find(&["one".into()], false, Only::All, 50, 0).unwrap()),
             ["new.md"]
         );
     }
@@ -1781,7 +1848,9 @@ mod tests {
         assert_eq!((report.state, report.notes), (State::Offline, 1));
         assert_eq!(v.cached().unwrap(), State::Offline);
         assert_eq!(
-            v.find(&["one".into()], false, false, 50, 0).unwrap().len(),
+            v.find(&["one".into()], false, Only::All, 50, 0)
+                .unwrap()
+                .len(),
             1
         );
         fs::rename(&moved, &folder).unwrap();
@@ -1810,7 +1879,7 @@ mod tests {
         let v = View::open(&folder, Some(&view)).unwrap();
         v.scan().unwrap();
         assert_eq!(
-            paths(&v.find(&["one".into()], false, false, 50, 0).unwrap()),
+            paths(&v.find(&["one".into()], false, Only::All, 50, 0).unwrap()),
             ["locked/a.md"]
         );
         let locked = folder.join("locked");
@@ -1840,7 +1909,9 @@ mod tests {
         let report = v.stalled(Some("slow".into())).unwrap();
         assert_eq!((report.state, report.notes), (State::Offline, 1));
         assert_eq!(
-            v.find(&["one".into()], false, false, 50, 0).unwrap().len(),
+            v.find(&["one".into()], false, Only::All, 50, 0)
+                .unwrap()
+                .len(),
             1
         );
     }
@@ -1864,7 +1935,9 @@ mod tests {
         assert!(!folder.join(STAGING).exists(), "staging is cleaned up");
         let v = View::open(&folder, Some(&view)).unwrap();
         v.scan().unwrap();
-        let found = v.find(&["home/küche".into()], false, false, 50, 0).unwrap();
+        let found = v
+            .find(&["home/küche".into()], false, Only::All, 50, 0)
+            .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(
             found[0].concept.resource.as_deref(),
