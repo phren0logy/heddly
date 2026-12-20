@@ -136,7 +136,7 @@ ShellRoot {
                 loading:picker.loadingSuggestions,reviewing:picker.reviewing,offered:picker.offered,staged:picker.staged,destination:picker.destination,unused:picker.unused,counts:picker.counts,suspended:picker.suspended, hint:picker.fieldHint, rtl:picker.rtl, focus:picker.field.activeFocus,
                 bg:String(picker.colors.background),base:Commons.Style.font.baseSize,
                 radius:Commons.Style.cornerRadius,duration:Commons.Style.duration(60),
-                notesFolder:picker.notesFolder,notesSummary:picker.notesSummary,notesPins:picker.notesPins,notesDelivery:picker.notesDelivery,currentId:picker.currentId,
+                notesFolder:picker.notesFolder,notesSummary:picker.notesSummary,notesPins:picker.notesPins,notesDelivery:picker.notesDelivery,currentId:picker.currentId,currentAction:picker.currentAction,
                 basketCount:picker.basket.length,picked:picker.picked,projectTags:picker.projectTags,title:picker.title, native:picker.nativeTags,pins:picker.pins,discard:picker.discard,tags:picker.tags, query:picker.field.text, rows:picker.rows, pending:picker.pending})
         }
     }
@@ -710,8 +710,13 @@ expect '.mode=="notes"'
 wtype -s 50 orchard.md
 expect '[.rows[].id]==["orchard.md"] and .pending==null' 200
 wtype -s 50 -M ctrl -k n -m ctrl
-expect '.mode=="notesNew" and ([.rows[].action]==["notesSave","notesPropose"])'
-wtype -s 30 "Send reminder" -s 150 -k Down -s 150 -k Return
+expect '.mode=="notesNew" and ([.rows[].action]==["notesSave","notesPropose"])' 200
+# Choose "propose" first, then type: typing must not reset the choice.
+wtype -s 150 -k Down
+expect '.currentAction=="notesPropose"'
+wtype -s 30 "Send reminder"
+expect '.query=="Send reminder" and .currentAction=="notesPropose"'
+wtype -s 50 -k Return
 expect '.mode=="notes" and (.message|contains("Saved Proposals/send-reminder-")) and (.notesDelivery|contains("no sync peers"))' 200
 proposal=$(ls "$notes"/Proposals/send-reminder-*.md)
 grep -q '^status: draft$' "$proposal"
