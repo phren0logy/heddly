@@ -27,7 +27,7 @@ namespace Heddly {
         readonly ListBox results;
         readonly WrapPanel chips;
         readonly TextBlock heading, target, hint, help, status;
-        readonly Button file, edit, primary;
+        readonly Button file, edit, primary, notesButton;
         readonly List<string> tags = new List<string>();
         bool editing, busy, closed, resetting, looking;
         int revision;
@@ -49,12 +49,13 @@ namespace Heddly {
             file = Get<Button>("FileButton");
             edit = Get<Button>("Edit");
             primary = Get<Button>("Primary");
+            notesButton = Get<Button>("NotesButton");
             worker = new Worker();
             Window.Closing += (s,e) => { e.Cancel = busy; };
             Window.Closed += (s,e) => { closed = true; revision++; worker.Dispose(); };
             Window.ContentRendered += (s,e) => query.Focus();
             Window.PreviewKeyDown += OnKey;
-            query.TextChanged += (s,e) => { if (!resetting) Refresh(); };
+            query.TextChanged += (s,e) => { if (!resetting) { notesMessage = ""; Refresh(); } };
             results.MouseDoubleClick += (s,e) => {
                 if (ItemsControl.ContainerFromElement(results, e.OriginalSource as DependencyObject) != null)
                     Activate(false);
@@ -65,12 +66,14 @@ namespace Heddly {
                 var dialog = new Microsoft.Win32.OpenFileDialog { Title = "Tag a file", CheckFileExists = true };
                 if (dialog.ShowDialog(Window) == true) Begin("file", dialog.FileName);
             };
+            notesButton.Click += (s,e) => { if (busy) return; if (notes == null) EnterNotes(); else ChooseNotesFolder(); };
             AutomationProperties.SetName(query, hint.Text);
             help.Text = "↑ ↓ Select    Enter Open    Ctrl+Enter Edit    Ctrl+J Related tag    Esc Close";
         }
 
         public void Begin(string kind, string value) {
             if (kind == "browse") Refresh();
+            else if (kind == "notes") EnterNotes();
             else Submit(new { op = "begin", kind = kind, target = value });
         }
 
@@ -101,6 +104,7 @@ namespace Heddly {
 
         async void Refresh() {
             if (closed || busy) return;
+            if (notes != null) { RefreshNotes(); return; }
             int current = ++revision;
             suggestion = null;
             results.Items.Clear();
@@ -151,6 +155,7 @@ namespace Heddly {
         }
 
         bool Handle(Key key, ModifierKeys mods, bool repeat) {
+            if (notes != null) return HandleNotes(key, mods, repeat);
             bool related = key == Key.J && mods == ModifierKeys.Control;
             if (mods != ModifierKeys.None && !(key == Key.Enter && mods == ModifierKeys.Control) && !related) return false;
             if (busy) return true;
@@ -198,6 +203,7 @@ namespace Heddly {
 
         void Activate(bool alternate) {
             if (busy) return;
+            if (notes != null) { ActivateNotes(); return; }
             if (editing && alternate) {
                 if (query.Text.Length != 0) { status.Text = "Select a tag with Enter or clear the search before saving."; return; }
                 Submit(new { op = "save", tags = tags.ToArray() });

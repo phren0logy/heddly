@@ -34,6 +34,33 @@ try {
     $icon.Dispose()
     & $panel
     if ($LASTEXITCODE) { throw 'Browse and cancel failed' }
+    # Notes folder (OKF) on a synthetic fixture. Its selection, cache and
+    # Syncthing home are all private to this test.
+    $notes = Join-Path $dir 'Personal'
+    New-Item -ItemType Directory -Path (Join-Path $notes 'Proposals') | Out-Null
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    $fixture = @{
+        'index.md' = "---`nokf_version: `"0.3`"`n---`n"
+        'orchard.md' = "---`nstandard: PortableAI`ndocument_type: software-project`nspec_version: `"0.3`"`ndocument_name: Orchard`ntype: Project`ntitle: Orchard`ntags: [sync, orchard]`n---`nSync requires explicit Send after reconnect.`n"
+        'old.md' = "---`ntype: Project`ntitle: Orchard (old)`nstatus: deprecated`nsuperseded_by: orchard.md`ntags: [sync]`n---`nSync was automatic.`n"
+        'trial.md' = "---`ntype: Note`ntitle: Trial`nstatus: draft`nstale_after: 2026-12-18T00:00:00Z`ntags: [trial]`n---`nTrying.`n"
+        'kit.md' = "---`nstandard: PortableAI`ndocument_type: persona`nspec_version: `"0.3`"`ndocument_name: Kit`ntype: Persona`ntitle: Kit`ntags: [persona]`n---`n## Private`n`nReminder: take the umbrella on Thursday.`n"
+    }
+    foreach ($name in $fixture.Keys) { [IO.File]::WriteAllText((Join-Path $notes $name), $fixture[$name], $utf8) }
+    $saved = @{}
+    foreach ($name in 'HEDDLY_OKF_CONFIG','LOCALAPPDATA','STHOMEDIR','PANEL_NOTES') {
+        $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+    }
+    try {
+        $env:HEDDLY_OKF_CONFIG = Join-Path $dir 'okf.json'
+        $env:LOCALAPPDATA = Join-Path $dir 'local'
+        $env:STHOMEDIR = Join-Path $dir 'syncthing'
+        $env:PANEL_NOTES = $notes
+        & $panel --notes
+        if ($LASTEXITCODE) { throw 'Notes folder failed' }
+    } finally {
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    }
     $row = & $cli find home/kitchen | ConvertFrom-Json
     if ($row.status -ne 'present') { throw 'Escape changed assignments' }
     & $cli summon app demo:test
@@ -55,7 +82,7 @@ try {
     } finally { $testKey.Dispose() }
     & $reg Remove $panel $id
     if ([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\HeddlyTest-$id")) { throw 'Removal failed' }
-    Write-Output 'PASS Windows hotkey notification, unsaved edit, Escape, Explorer command, icon, app dispatch and removal'
+    Write-Output 'PASS Windows hotkey notification, unsaved edit, Escape, Explorer command, icon, notes folder, app dispatch and removal'
 } finally {
     $env:HEDDLY_DB = $old
     & $reg Remove $panel $id

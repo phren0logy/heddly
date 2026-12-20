@@ -14,6 +14,26 @@ This sits beside the existing library and Tailscale sync and does not change the
 4. Or search from the command line: `heddly okf find sync`, `heddly okf review`.
 5. To try another collection, choose another folder. Results from the old one never show up in the new one.
 
+## In the graphical pickers
+
+The Linux, macOS and Windows pickers have a notes mode that works like the terminal menu.
+
+- **Open it:** Linux, the **Notes folder** action or `heddly summon notes`; macOS, **Notes Folder…** in the menu; Windows, the **Notes…** button or `HeddlyPicker.exe --notes`.
+- **Choose the folder:** paste or type its path and press Enter, or press Ctrl+O (Cmd+O on macOS) for a folder dialog. The choice is shared with `heddly okf use`. If another window or the command line switches folders, the open list resets to the new folder and says so.
+- **Browse:** type to filter by title or path. Tab filters by the suggested tag and Backspace removes the last tag filter. Enter opens the highlighted note in your usual app. Each row shows the path, the type when it isn't Note, the lifecycle (draft, deprecated, overdue for review), conflicts and "replaced by" links. Note text is never shown or sent to the picker.
+- **Live updates:** the list rereads the folder every few seconds. The highlight stays on the same note. If that note disappears, Enter only warns and never opens a different note.
+- **Review:** Ctrl+R (Cmd+R) lists conflicting copies, broken replacements, overdue notes, drafts and incomplete notes.
+- **New note:** Ctrl+N (Cmd+N) and type a title. Choose **Save as a note**, or **Save as a draft proposal** about the note that was highlighted (on macOS, a checkbox in the save dialog). Proposals get `status: draft` and a relative link to their source, under `Proposals/` when that folder exists; plain notes go in `Inbox/` when it exists. The status line says whether it was saved only on this device or also delivered to Syncthing peers.
+- The summary line shows the folder, how many notes match, how many need review, and whether the folder is offline or Syncthing peers are connected.
+
+Tested so far, on synthetic notes only:
+
+| Platform | Status |
+| --- | --- |
+| Linux (Qt) | Built and tested headless on Linux: `HEDDLY_CHECK=notes integrations/omarchy/check.sh` |
+| macOS | Built and tested on a Mac: `integrations/macos/check.sh` runs the notes panel test |
+| Windows | Compiles with C# 5 against .NET Framework 4.8 on Linux. `integrations/windows/check.ps1` includes a notes run, but it hasn't been run on Windows yet. |
+
 ## Commands
 
 ```
@@ -155,7 +175,7 @@ Heddly finds Syncthing's settings in `STHOMEDIR` or `STCONFDIR`, then `~/.local/
 
 - Syncthing's web interface must use plain HTTP on this device, which is the default. HTTPS and Unix-socket setups show as unavailable.
 - The two-device Syncthing test runs on Linux. The macOS and Windows builds use the same code but were not tested with Syncthing.
-- The graphical pickers (Linux Qt, Windows, macOS) don't show OKF notes yet. The terminal menu does.
+- The Windows picker's notes mode hasn't been run on Windows yet; see the table above.
 - A network mount that never answers can keep Heddly's process from exiting, even after it has reported a timeout.
 - Phones aren't covered. Android has Syncthing-based apps; iOS has no official Syncthing app.
 
