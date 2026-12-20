@@ -13,7 +13,6 @@
 //! - Folder access is bounded, so a slow or stalled folder can't freeze a
 //!   window. The last good reading is shown instead, marked as such.
 use super::{AddSpec, Entry, State, View, bounded, now, selected, syncthing};
-use crate::store::lookup;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -207,16 +206,17 @@ impl Notes {
         // A switched folder starts from no filter at all.
         let (text, tags) = if changed { ("", &[][..]) } else { (text, tags) };
         let (view, state) = refresh(&root)?;
-        let needle = lookup(text.trim());
         let entries = view.find(tags, false, false, 500, now())?;
         let total = view.entries(now())?.len();
+        // Title or path only: typing never matches a tag by accident.
+        let index = super::index(entries.iter().map(|e| &e.concept));
+        let shown: std::collections::HashSet<&str> = index
+            .search_names(text.trim(), &[], false)
+            .into_iter()
+            .collect();
         let rows: Vec<Value> = entries
             .iter()
-            .filter(|e| {
-                needle.is_empty()
-                    || lookup(&e.concept.title).contains(&needle)
-                    || lookup(&e.concept.path).contains(&needle)
-            })
+            .filter(|e| shown.contains(e.concept.path.as_str()))
             .map(|e| {
                 json!({
                     "id": e.concept.path, "name": e.concept.title, "detail": detail(e),
