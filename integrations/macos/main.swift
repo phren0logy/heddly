@@ -37,6 +37,8 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
     // Return only warn.
     private var notesMode = false
     private var notesReviewing = false
+    /// Folder status from Heddly: level, lines and how many items to review.
+    private var notesStatus: Message?
     private var notesFolder: String?
     private var notesPins: [String] = []
     private var notesTags: [String] = []
@@ -518,6 +520,7 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
             return
         }
         if request["op"] as? String == "notes_review" {
+            if let status = reply["status"] as? Message { notesStatus = status }
             keepRows(reply["review"] as? [Message] ?? [])
             heading.stringValue = "Review notes"
             help.stringValue = "↩ Open note     ⌘N New     Esc Back"
@@ -525,13 +528,35 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         }
         notesTags = reply["tags"] as? [String] ?? []
         heading.stringValue = "Notes" + (notesPins.isEmpty ? "" : " · " + notesPins.map { "#" + $0 }.joined(separator: " "))
-        var summary = reply["summary"] as? String ?? ""
-        if let watch = notesWatch, !notesDelivery.isEmpty { summary += "\nLast saved \(watch): \(notesDelivery)" }
-        context.stringValue = summary
+        notesStatus = reply["status"] as? Message
+        context.attributedStringValue = notesContext(reply)
         let typed = field.stringValue.lowercased()
         let pin = notesTags.first { !notesPins.contains($0) && (typed.isEmpty || $0.lowercased().contains(typed)) }
-        help.stringValue = "↩ Open     ⌘N New     ⌘R Review     ⌘O Folder     Esc Back" + (pin.map { "     ⇥ #" + $0 } ?? "")
+        let waiting = notesStatus?["review"] as? Int ?? 0
+        help.stringValue = "↩ Open     ⌘N New     ⌘R Review" + (waiting > 0 ? " (\(waiting))" : "") + "     ⌘O Folder     Esc Back" + (pin.map { "     ⇥ #" + $0 } ?? "")
         keepRows(reply["rows"] as? [Message] ?? [])
+    }
+
+    /// The counts, then this device, other devices and what waits for
+    /// review, one line each. Problems are bold red, things to look at are
+    /// orange, the rest is grey. Older Heddly sends only `summary`.
+    private func notesContext(_ reply: Message) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let font = context.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        func add(_ text: String, _ level: String) {
+            if text.isEmpty { return }
+            if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
+            let color: NSColor = level == "problem" ? .systemRed : level == "attention" ? .systemOrange : .secondaryLabelColor
+            let face = level == "problem" ? NSFont.boldSystemFont(ofSize: font.pointSize) : font
+            out.append(NSAttributedString(string: text, attributes: [.foregroundColor: color, .font: face]))
+        }
+        let status = reply["status"] as? Message
+        add((status == nil ? reply["summary"] : reply["counts"]) as? String ?? "", "ok")
+        for line in status?["lines"] as? [Message] ?? [] {
+            add(line["text"] as? String ?? "", line["level"] as? String ?? "ok")
+        }
+        if let watch = notesWatch, !notesDelivery.isEmpty { add("Last saved \(watch): \(notesDelivery)", "ok") }
+        return out
     }
 
     private func keepRows(_ next: [Message]) {
@@ -872,7 +897,8 @@ extension Picker {
             try waitFor { notesFolder == nil && context.stringValue.contains("No notes folder") }
             useNotesFolder(notes)
             try waitFor { ids() == ["kit.md", "orchard.md", "trial.md", "old.md"] }
-            guard !shown().contains("umbrella"), context.stringValue.contains("local only"),
+            guard !shown().contains("umbrella"), context.stringValue.contains("This device: folder read"),
+                  context.stringValue.contains("Other devices: none seen, Syncthing isn't set up here"),
                   (rows[3]["detail"] as? String)?.contains("replaced by orchard.md") == true
             else { throw PilotError("Wrong notes list: " + shown()) }
             field.stringValue = "syn"
@@ -885,6 +911,21 @@ extension Picker {
             try put(notes + "/orchard.sync-conflict-20261219-101010-ABCDEFG.md", "---\ntype: Project\ntitle: Orchard\ntags: [sync]\n---\nOther.\n")
             // The poll picks inbound notes up; the highlight stays on old.md.
             try waitFor(seconds: 10) { ids().contains("arrived.md") && ids()[table.selectedRow] == "old.md" }
+            // A copy whose original is gone and names differing only in case
+            // are counted on the review line; nothing is changed.
+            try put(notes + "/gone.sync-conflict-20261219-101010-ABCDEFG.md", "---\ntype: Note\ntitle: Gone\n---\nKept.\n")
+            try put(notes + "/Clash.md", "---\ntype: Note\ntitle: Clash\n---\nA.\n")
+            try put(notes + "/clash.md", "---\ntype: Note\ntitle: clash\n---\nB.\n")
+            let both = (try? fm.contentsOfDirectory(atPath: notes))?.filter { $0.lowercased() == "clash.md" }.count ?? 0
+            try waitFor(seconds: 10) {
+                context.stringValue.contains("2 conflicting copies (1 with the original missing)")
+                    && (both < 2 || context.stringValue.contains("1 name differing only in case"))
+                    && context.stringValue.contains("open Review") && help.stringValue.contains("⌘R Review (")
+            }
+            for name in ["gone.sync-conflict-20261219-101010-ABCDEFG.md", "Clash.md", "clash.md"] {
+                try? fm.removeItem(atPath: notes + "/" + name)
+            }
+            try waitFor(seconds: 10) { context.stringValue.contains("1 conflicting copy") && !context.stringValue.contains("original missing") }
             try fm.removeItem(atPath: notes + "/old.md")
             try waitFor(seconds: 10) { !ids().contains("old.md") }
             key(kVK_Return)
@@ -903,7 +944,7 @@ extension Picker {
             else { throw PilotError("Proposal not written as expected") }
             try waitFor { context.stringValue.contains("no sync peers") }
             try fm.moveItem(atPath: notes, toPath: folder + "/away")
-            try waitFor(seconds: 10) { context.stringValue.contains("offline, showing last view") && !rows.isEmpty }
+            try waitFor(seconds: 10) { context.stringValue.contains("folder offline, showing the last reading") && !rows.isEmpty }
             try fm.moveItem(atPath: folder + "/away", toPath: notes)
             try waitFor(seconds: 10) { !context.stringValue.contains("offline") }
             // Another folder chosen elsewhere: the panel follows, nothing stale stays.

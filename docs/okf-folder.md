@@ -24,7 +24,11 @@ The Linux, macOS and Windows pickers have a notes mode that works like the termi
 - **Live updates:** the list rereads the folder every few seconds. The highlight stays on the same note. If that note disappears, Enter only warns and never opens a different note.
 - **Review:** Ctrl+R (Cmd+R) lists conflicting copies, broken replacements, overdue notes, drafts and incomplete notes.
 - **New note:** Ctrl+N (Cmd+N) and type a title. Choose **Save as a note**, or **Save as a draft proposal** about the note that was highlighted (on macOS, a checkbox in the save dialog). Proposals get `status: draft` and a relative link to their source, under `Proposals/` when that folder exists; plain notes go in `Inbox/` when it exists. The status line says whether it was saved only on this device or also delivered to Syncthing peers.
-- The summary line shows the folder, how many notes match, how many need review, and whether the folder is offline or Syncthing peers are connected.
+- **Status:** under the search field, the folder and how many notes match, then up to three short lines. Lines that need a look stand out: bold for problems, the accent colour (orange on macOS) for things to check, grey when all is well.
+  - **This device:** when this device last read the folder ("folder read just now"), or that the folder is offline or not answering and the list is the last reading, with its age.
+  - **Other devices:** only what Syncthing reports. A device counts as "confirmed up to date" only while it is connected and reports having everything. A device that isn't connected is "not connected, unknown", never "delivered". If Heddly can't read Syncthing here, the line says other devices are unknown.
+  - **To review:** conflicting copies (and how many have lost their original), names that differ only in case, and other items, with a pointer to Review. The Review shortcut shows the count, for example "Ctrl+R Review (3)".
+  - The status never changes a note. Merging stays on the one merging device.
 
 Tested so far, on synthetic notes only:
 
@@ -56,7 +60,7 @@ All commands print JSON. Options that work with any command:
 - `--folder FOLDER` uses that folder this once, without changing the chosen one.
 - `--timeout SECONDS` (default 20) limits how long Heddly waits for the folder.
 - `--view PATH` keeps the index somewhere other than the cache folder.
-- `--syncthing-home DIR` points at a Syncthing configuration folder that isn't in the usual place.
+- `--syncthing-home DIR` points at a Syncthing configuration folder that isn't in the usual place. On Linux and macOS, if that Syncthing's web interface listens on a Unix socket (`unix:///path/gui.sock`), Heddly reads it only when the socket is inside `DIR`, given as an absolute path, is a real socket rather than a link, and belongs to the current user. The API key is sent only over that socket.
 
 What each command does:
 
@@ -153,7 +157,8 @@ With Syncthing, `heddly okf delivery PATH` says whether peers have the note:
 - `partial`: some peers have it.
 - `pending`: no peer has it yet, or Syncthing hasn't noticed the file yet.
 - Each peer also has its own state. `waiting: device offline` means that peer isn't connected.
-- `local-only`: Syncthing isn't running, doesn't share the folder, or shares it with no one.
+- `local-only`: Syncthing isn't set up on this device, or doesn't share the folder.
+- `unknown`: Syncthing is set up here but Heddly can't read it: it is stopped, its web interface is turned off, or it uses a setup Heddly doesn't read. The note is on this disk; whether it reached anyone is unknown.
 
 ## Syncthing
 
@@ -167,7 +172,7 @@ Setup, once per device:
 
 After that, saves go out and changes come in by themselves. While the browse list is open, Heddly rereads the folder every 2 seconds and updates the list. The highlight stays on the same note. If an update moves or removes the highlighted note, the next Enter only warns, so it never opens a different note than the one shown. If another folder is chosen meanwhile, the list closes instead of mixing collections. `heddly okf watch` shows changes as JSON lines. There is no Sync Now button because none is needed.
 
-If Syncthing stops, Heddly keeps working on the local folder and `status` says `local-only`. Edits made meanwhile are sent when Syncthing runs again. If two devices change the same note, Syncthing keeps both versions, one as a `.sync-conflict-…` file. Heddly lists them under `review`. It merges them only on a device you chose for that, and only when the result is certain.
+If Syncthing stops, Heddly keeps working on the local folder and `status` says `unknown`: the note is saved here, and whether other devices have it can't be known until Syncthing answers again. Edits made meanwhile are sent when Syncthing runs again. If two devices change the same note, Syncthing keeps both versions, one as a `.sync-conflict-…` file. Heddly lists them under `review`. It merges them only on a device you chose for that, and only when the result is certain.
 
 Syncthing's automatic sync is separate from any explicit Send in other tools. Heddly never shares a folder: which folders are shared, and with whom, is decided in Syncthing alone.
 
@@ -228,7 +233,7 @@ Each case gets its own settings, merge state and folder, with merging turned on.
 
 ## Limits
 
-- Syncthing's web interface must use plain HTTP on this device, which is the default. HTTPS and Unix-socket setups show as unavailable.
+- Syncthing's web interface must use plain HTTP on this device's loopback address, which is the default, or a Unix socket inside an explicit `--syncthing-home`. HTTPS, and Unix sockets anywhere else (including for the graphical pickers, which don't take `--syncthing-home`), show as `unknown`.
 - The two-device Syncthing test runs on Linux. The macOS and Windows builds use the same code but were not tested with Syncthing.
 - The Windows picker's notes mode hasn't been run on Windows yet; see the table above.
 - A network mount that never answers can keep Heddly's process from exiting, even after it has reported a timeout.

@@ -341,12 +341,13 @@ fn two_syncthing_devices_sync_automatically_both_ways() {
     });
 
     // Offline edits: B's daemon stops. Heddly on B still works locally and
-    // says Syncthing is unavailable; A says delivery is waiting.
+    // says Syncthing is unavailable, so other devices are unknown (not
+    // "local only"); A says delivery is waiting.
     b.stop();
     let down = heddly(&fb, &b, root, &["status"]);
     assert_eq!(
         (down["provider"].as_str(), down["syncthing"].as_str()),
-        (Some("local-only"), Some("unavailable"))
+        (Some("unknown"), Some("unavailable"))
     );
     let queued = heddly(
         &fa,
