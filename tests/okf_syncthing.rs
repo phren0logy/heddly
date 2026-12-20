@@ -48,10 +48,13 @@ impl Device {
     fn new(bin: &Path, root: &Path, name: &str) -> Self {
         let home = root.join(name);
         let out = Command::new(bin)
-            .args(["generate", "--home"])
+            // Keep the default listen address even if port 22000 is taken
+            // on this machine; the test configures its own ports.
+            .args(["generate", "--no-port-probing", "--home"])
             .arg(&home)
             .env("HOME", root)
             .env("STNODEFAULTFOLDER", "1")
+            .env("STNOPORTPROBING", "1")
             .output()
             .unwrap();
         assert!(
