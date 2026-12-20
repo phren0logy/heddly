@@ -122,7 +122,7 @@ impl Follow {
                 " · folder not answering, showing last view"
             }
         };
-        let hits = index.find(&self.tags, false, false, 500, super::now())?;
+        let hits = index.find(&self.tags, false, super::Only::All, 500, super::now())?;
         let title = format!(
             "Notes · {}{state}{}",
             self.folder.display(),
@@ -272,7 +272,7 @@ pub fn new_note() -> Result<()> {
     };
     let mut source = None;
     if kind == 1 {
-        let hits = view.find(&[], false, false, 500, super::now())?;
+        let hits = view.find(&[], false, super::Only::All, 500, super::now())?;
         let rows: Vec<String> = hits.iter().map(describe).collect();
         let Some(i) = picker::choose("Proposal about which note?", &rows)? else {
             return Ok(());

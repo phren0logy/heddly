@@ -33,8 +33,11 @@ pub fn detail(e: &Entry) -> String {
     if let Some(kind) = Some(&e.concept.kind).filter(|k| k.as_str() != "Note") {
         parts.push(kind.clone());
     }
-    if e.lifecycle != "stable" {
-        parts.push(e.lifecycle.clone());
+    match e.lifecycle.as_str() {
+        "stable" => {}
+        "draft" | "deprecated" => parts.push(e.lifecycle.clone()),
+        // Unknown statuses are shown as written, never as stable.
+        raw => parts.push(format!("status: {raw}")),
     }
     for label in &e.labels {
         parts.push(
@@ -49,6 +52,9 @@ pub fn detail(e: &Entry) -> String {
                 "replacement-outside" => "replacement outside folder",
                 "replacement-external" => "replacement elsewhere",
                 "replacement-not-current" => "replacement not current",
+                "pending-review" => "pending review",
+                "unknown-status" => "not current",
+                "replacement-pending-review" => "replacement is a draft pending review",
                 l => l,
             }
             .to_owned(),
@@ -211,7 +217,7 @@ impl Notes {
         // A switched folder starts from no filter at all.
         let (text, tags) = if changed { ("", &[][..]) } else { (text, tags) };
         let (view, state) = refresh(&root)?;
-        let entries = view.find(tags, false, false, 500, now())?;
+        let entries = view.find(tags, false, super::Only::All, 500, now())?;
         let total = view.entries(now())?.len();
         // Title or path only: typing never matches a tag by accident.
         let index = super::index(entries.iter().map(|e| &e.concept));
@@ -601,11 +607,20 @@ fn rows_for(r: &Value) -> Vec<Value> {
     }
     for d in list(&r["drafts"]) {
         let path = d.as_str().unwrap_or_default();
-        rows.push(json!({"id": path, "name": format!("Draft: {path}"), "detail": "a proposal, not current"}));
+        rows.push(json!({"id": path, "name": format!("Draft: {path}"), "detail": "pending review · not ready for use until a person approves it"}));
+    }
+    for p in list(&r["pending_replacements"]) {
+        let path = p["path"].as_str().unwrap_or_default();
+        rows.push(json!({"id": path, "name": format!("Replacement pending review: {path}"),
+            "detail": format!("replaced by the draft {} · review the draft; nothing is approved automatically",
+                p["replacement"].as_str().unwrap_or("?"))}));
     }
     for d in list(&r["other_status"]) {
-        let path = d.as_str().unwrap_or_default();
-        rows.push(json!({"id": path, "name": format!("Unknown status: {path}"), "detail": "treated as not current"}));
+        let path = d["path"].as_str().unwrap_or_default();
+        rows.push(
+            json!({"id": path, "name": format!("Unknown status: {path}"),
+            "detail": format!("status: {} · not current", d["status"].as_str().unwrap_or("?"))}),
+        );
     }
     for group in list(&r["case_collisions"]) {
         let names: Vec<&str> = group
@@ -691,6 +706,39 @@ mod tests {
         let mut paused = st(vec![peer(true, 100.0, "valid")]);
         paused["paused"] = json!(true);
         assert_eq!(sync_line(&paused).level, Level::Problem);
+    }
+
+    #[test]
+    fn review_rows_tell_a_draft_replacement_from_a_broken_one() {
+        let rows = rows_for(&json!({
+            "replacements": [{"path": "gone.md", "superseded_by": "missing.md", "problem": "replacement-missing"}],
+            "pending_replacements": [{"path": "old-time.md", "replacement": "proposal.md"}],
+            "drafts": ["proposal.md"],
+            "other_status": [{"path": "archived.md", "status": "archived"}],
+        }));
+        let row = |name: &str| {
+            rows.iter()
+                .find(|r| r["name"] == name)
+                .unwrap_or_else(|| panic!("{name}: {rows:?}"))
+        };
+        assert_eq!(
+            row("Broken replacement: gone.md")["detail"],
+            "replacement missing · superseded_by: missing.md"
+        );
+        assert_eq!(
+            row("Replacement pending review: old-time.md")["detail"],
+            "replaced by the draft proposal.md · review the draft; nothing is approved automatically"
+        );
+        assert!(
+            row("Draft: proposal.md")["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("pending review")
+        );
+        assert_eq!(
+            row("Unknown status: archived.md")["detail"],
+            "status: archived · not current"
+        );
     }
 
     #[test]
