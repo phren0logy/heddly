@@ -27,6 +27,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 pub mod browse;
 mod capture;
+mod merge;
 mod review;
 pub mod syncthing;
 pub mod ui;
@@ -128,6 +129,29 @@ enum Action {
     Status,
     /// Whether a saved note has reached the other Syncthing devices.
     Delivery { path: String },
+    /// Merge sync conflict copies where that is clearly safe, and list the
+    /// rest for a person. Writes only on the folder's merging device (see
+    /// `merger`); anywhere else, use --dry-run to see what would happen.
+    Merge {
+        /// Report what would happen. Writes nothing, not even history.
+        #[arg(long)]
+        dry_run: bool,
+        /// Keep merging until stopped, one JSON line per pass that did something.
+        #[arg(long, conflicts_with = "dry_run")]
+        watch: bool,
+        /// Seconds between passes with --watch.
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        interval: u64,
+        /// Keep history, backups and the lock here. Must be outside the folder.
+        #[arg(long)]
+        state: Option<PathBuf>,
+    },
+    /// Make this device the one that merges conflict copies for the folder
+    /// (on), stop (off), or show the setting. Stored on this device only.
+    Merger {
+        #[arg(value_parser = ["on", "off"])]
+        set: Option<String>,
+    },
     /// Create a new note. Never replaces an existing file.
     Add {
         #[arg(long)]
@@ -328,6 +352,35 @@ impl Options {
                 out
             }
             Action::Watch { interval } => return self.watch(*interval),
+            Action::Merger { set } => merge::merger(&self.folder()?, set.as_deref())?,
+            Action::Merge {
+                dry_run,
+                watch,
+                interval,
+                state,
+            } => {
+                let mut merger = merge::Merger::new(&self.folder()?, state.as_deref(), *dry_run)?;
+                if !*watch {
+                    merger.pass()?
+                } else {
+                    let mut last = String::new();
+                    loop {
+                        let mut out = merger.pass()?;
+                        // Print when something happened or the pending list changed.
+                        let busy = out["results"].as_array().is_some_and(|r| !r.is_empty())
+                            || out["recorded"].as_u64().is_some_and(|n| n > 0);
+                        out["at"] = json!(now());
+                        let key =
+                            serde_json::to_string(&(&out["results"], &out["case_collisions"]))?;
+                        if busy && key != last || last.is_empty() {
+                            println!("{out}");
+                            std::io::stdout().flush()?;
+                        }
+                        last = key;
+                        std::thread::sleep(std::time::Duration::from_secs(*interval));
+                    }
+                }
+            }
             Action::Status => {
                 let folder = self.folder()?;
                 bounded(secs, move || {
@@ -1030,8 +1083,20 @@ impl View {
             .filter(|e| e.concept.problem.is_some())
             .map(|e| json!({"path": e.concept.path, "problem": e.concept.problem}))
             .collect();
+        // Names that differ only in case: a Mac keeps one and sync stops.
+        let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let every: Vec<String> = self
+            .db
+            .prepare("SELECT path FROM files ORDER BY path")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for p in every {
+            names.entry(okf_index::fold(&p)).or_default().push(p);
+        }
+        let collisions: Vec<Vec<String>> = names.into_values().filter(|v| v.len() > 1).collect();
         Ok(json!({
             "notes": entries.len(),
+            "case_collisions": collisions,
             "conflicts": conflicts,
             "replacements": replacements,
             "overdue": overdue,
@@ -1388,6 +1453,13 @@ impl NewNote {
                     capture::moved(capture, &rel)?;
                     continue;
                 }
+                // A name that differs from another only in case breaks sync
+                // on a Mac: Syncthing keeps one and stops on the other.
+                Err(e) if e.kind() == ErrorKind::NotFound && case_twin(&dest).is_some() => {
+                    rel = join(dir, &self.file_name());
+                    capture::moved(capture, &rel)?;
+                    continue;
+                }
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) => {
                     return Err(e)
@@ -1405,6 +1477,16 @@ impl NewNote {
         }
         bail!("could not find an unused file name; nothing was written")
     }
+}
+
+/// Another entry beside `path` whose name differs from it only in case.
+fn case_twin(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let key = okf_index::fold(name);
+    fs::read_dir(path.parent()?)
+        .ok()?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .find(|n| n != name && okf_index::fold(n) == key)
 }
 
 /// The subfolder given with `--into`, checked. "" for the folder root.

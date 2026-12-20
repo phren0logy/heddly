@@ -47,6 +47,8 @@ heddly okf status                         # local only, or Syncthing and its pee
 heddly okf delivery PATH                  # saved here; delivered to peers?
 heddly okf add --title T [--resource URL] [--tag T]... [--text TEXT] [--into SUBFOLDER]
                [--draft] [--source PATH_OR_URL]... [--new]
+heddly okf merger [on|off]                # is this device the one that merges conflict copies?
+heddly okf merge [--dry-run | --watch [--interval SECONDS]] [--state DIR]
 ```
 
 All commands print JSON. Options that work with any command:
@@ -80,7 +82,7 @@ Each note in `find` has a `lifecycle` and a list of `labels`:
 | `conflict-copy`, `has-conflict-copies` | A sync tool kept two versions. Both stay. |
 | `replacement-missing`, `-circular`, `-outside`, `-external`, `-not-current` | A `superseded_by` chain that can't be followed to a current note in this folder. |
 
-`review` gathers the same things into lists: conflicting copies, broken replacement chains, overdue notes, drafts, other statuses and incomplete files. Heddly never resolves, merges, retires or promotes anything. A person decides.
+`review` gathers the same things into lists: conflicting copies, broken replacement chains, overdue notes, drafts, other statuses and incomplete files. Heddly never resolves, retires or promotes anything, and merges only on the one device chosen for it (see [Merging conflict copies](#merging-conflict-copies-pilot)). A person decides the rest. `review` also lists `case_collisions`: names in the folder that differ only in upper and lower case.
 
 ## What Heddly reads
 
@@ -165,11 +167,64 @@ Setup, once per device:
 
 After that, saves go out and changes come in by themselves. While the browse list is open, Heddly rereads the folder every 2 seconds and updates the list. The highlight stays on the same note. If an update moves or removes the highlighted note, the next Enter only warns, so it never opens a different note than the one shown. If another folder is chosen meanwhile, the list closes instead of mixing collections. `heddly okf watch` shows changes as JSON lines. There is no Sync Now button because none is needed.
 
-If Syncthing stops, Heddly keeps working on the local folder and `status` says `local-only`. Edits made meanwhile are sent when Syncthing runs again. If two devices change the same note, Syncthing keeps both versions, one as a `.sync-conflict-…` file. Heddly lists them under `review` and never picks a winner.
+If Syncthing stops, Heddly keeps working on the local folder and `status` says `local-only`. Edits made meanwhile are sent when Syncthing runs again. If two devices change the same note, Syncthing keeps both versions, one as a `.sync-conflict-…` file. Heddly lists them under `review`. It merges them only on a device you chose for that, and only when the result is certain.
 
 Syncthing's automatic sync is separate from any explicit Send in other tools. Heddly never shares a folder: which folders are shared, and with whom, is decided in Syncthing alone.
 
 Heddly finds Syncthing's settings in `STHOMEDIR` or `STCONFDIR`, then `~/.local/state/syncthing` or `~/.config/syncthing` on Linux, `~/Library/Application Support/Syncthing` on macOS and `%LOCALAPPDATA%\Syncthing` on Windows. It talks only to Syncthing's web interface on this device.
+
+## Merging conflict copies (pilot)
+
+When two devices change the same note before they sync, Syncthing keeps both: the note, and a copy named `NOTE.sync-conflict-DATE-TIME-DEVICE.md`. Heddly can combine them, but only on one device you choose. Every other device leaves copies alone. The sync tool only carries files; the merge rules live in Heddly.
+
+```
+heddly okf --folder F merger            # show whether this device merges for F
+heddly okf --folder F merger on         # make this device the merging device for F
+heddly okf --folder F merger off
+heddly okf --folder F merge --dry-run   # report what would happen; writes nothing, needs no "on"
+heddly okf --folder F merge             # one pass; only on the merging device
+heddly okf --folder F merge --watch --interval 2   # a pass every 2 seconds
+```
+
+Turn `merger on` for exactly one device per folder. Heddly can't check this: two merging devices could each write a merge and make new conflicts. Nothing turns it on by itself. `--watch` checks the folder on a timer and prints a JSON line only when the results change. Only one merge runs at a time per folder on a device; a second one stops with "another merge is running".
+
+**What merges.** Heddly compares the note with each copy:
+
+- **Tags:** a tag on either side is kept. Case and Unicode form are ignored when comparing, so `Work` and `work` count as one tag. Tags are only ever added, never removed.
+- **Anything else** (title, other fields, the text): if both sides agree, keep it. If they differ, Heddly looks at earlier versions it recorded on this device. If one side's value appeared earlier and the other's did not, the other side is the newer change and wins. Otherwise a person decides.
+- Earlier versions are evidence only. Heddly never treats the last one it saw as the starting point both sides changed from.
+
+**What goes to a person** (action `review`; every version stays where it is). The `reasons` list says why:
+
+- a field name or `body`: both sides changed it, or Heddly can't tell which change is newer. `no earlier version recorded` is added when Heddly has no history for the note yet.
+- `status-with-other-change`: a status change together with any other change, such as an approval and a text edit.
+- `resource-with-tag-change`: the link a card points at changed, and so did its tags.
+- `unsupported: …`: a header Heddly won't rewrite. Examples: a single tag instead of a list (`tags: work`), single quotes, comments, a byte order mark, Windows line endings, tags written in an unusual layout, a file over 1 MiB, or something the shared OKF reader reads differently.
+- `original missing`: the note was deleted on one device and edited on another. Heddly never restores a deleted note by itself.
+- `name differs only in case: …`: two names such as `Card.md` and `card.md`. macOS and Windows treat them as the same file.
+- `inside a linked folder`: Heddly never follows symbolic links.
+
+**How a merge is written.** Before changing anything, Heddly copies the note and its copies into a backup folder outside the notes folder; the same set of versions is backed up once. It then checks that none of the files changed meanwhile, writes the merged note to a temporary file, replaces the note, reads it back, records the result, and removes each copy only if it still holds the bytes that were merged. If anything changed during the merge, the action is `retry` and the next pass tries again. A copy identical to the note or to another copy is removed after the backup (`removed duplicates`). A copy that matches some older version is not assumed stale; it goes through the rules above.
+
+**Where the state lives.** History (the last 32 versions of each note), backups and a lock file are kept in `okf-merge/` next to Heddly's OKF settings file, in a subfolder per notes folder. `--state DIR` puts them elsewhere; it must be outside the notes folder, so the sync tool never carries them and merges can't feed back into themselves.
+
+**Output.** Each pass prints `{"folder", "dry_run", "results": [{"path", "action", "reasons", "copies"}], "case_collisions", "unreadable", "recorded"}`. Actions are `merged`, `removed duplicates`, `review` and `retry`, or `would merge` and `would remove duplicates` with `--dry-run`.
+
+`heddly okf add` never creates a name that differs only in case from an existing one; it picks a new name instead.
+
+**Testing with your own synthetic files.** `cargo test --release --locked --test okf_merge` runs the merge tests on temporary folders. To run your own cases too, set `HEDDLY_MERGE_FIXTURES` to a folder with one subfolder per case:
+
+```
+CASE/steps/01/          files written into an empty notes folder; a merge pass follows
+CASE/steps/02/          more files written on top (for example a conflict copy); another pass
+CASE/steps/02.delete    optional: paths, one per line, removed before step 02 is written
+CASE/expected.json      optional: {"card.md": "merged", ...}, actions from the last pass
+CASE/expected/          optional: the whole folder afterwards, byte for byte
+```
+
+Each case gets its own settings, merge state and folder, with merging turned on. Use made-up notes only.
+
+**Limits.** There is no automatic failover: if the merging device is off, copies wait. `--watch` polls rather than following change events. A network folder that stops answering can stall a pass.
 
 ## Limits
 

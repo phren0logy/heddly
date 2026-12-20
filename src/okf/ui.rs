@@ -371,6 +371,18 @@ pub fn review_rows(view: &View) -> Result<Vec<Value>> {
         let path = d.as_str().unwrap_or_default();
         rows.push(json!({"id": path, "name": format!("Unknown status: {path}"), "detail": "treated as not current"}));
     }
+    for group in list(&r["case_collisions"]) {
+        let names: Vec<&str> = group
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if let Some(first) = names.first() {
+            rows.push(json!({"id": first, "name": format!("Names differ only in case: {}", names.join(", ")),
+                "detail": "a Mac keeps only one; rename or remove one"}));
+        }
+    }
     for i in list(&r["incomplete"]) {
         let path = i["path"].as_str().unwrap_or_default();
         rows.push(json!({"id": path, "name": format!("Incomplete: {path}"),
