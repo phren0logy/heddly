@@ -51,8 +51,18 @@ impl Env {
         assert!(!out.status.success(), "{args:?} should fail");
         String::from_utf8_lossy(&out.stderr).into_owned()
     }
+    /// Where the okf index cache lives for this platform (see okf::cache_dir).
+    fn cache_dir(&self) -> PathBuf {
+        self.path(if cfg!(windows) {
+            "home/Heddly/cache/okf"
+        } else if cfg!(target_os = "macos") {
+            "home/Library/Caches/Heddly/okf"
+        } else {
+            "home/cache/heddly/okf"
+        })
+    }
     fn caches(&self) -> usize {
-        fs::read_dir(self.path("home/cache/heddly/okf"))
+        fs::read_dir(self.cache_dir())
             .map(|d| {
                 d.filter(|e| {
                     e.as_ref()
@@ -288,7 +298,7 @@ fn two_independent_copies_moves_conflicts_and_rebuilds() {
     let review_a = env.okf(&["--folder", fa, "review"]);
     env.okf(&["--folder", fa, "scan", "--rebuild"]);
     assert_eq!(env.okf(&["--folder", fa, "review"]), review_a);
-    fs::remove_dir_all(env.path("home/cache")).unwrap();
+    fs::remove_dir_all(env.cache_dir()).unwrap();
     assert_eq!(env.okf(&["--folder", fa, "review"]), review_a);
     assert_eq!(env.okf(&["--folder", fb, "find"]), before_b);
 }
@@ -665,16 +675,18 @@ impl Worker {
         // A fake opener records what would be opened.
         let bin = env.path("bin");
         fs::create_dir_all(&bin).unwrap();
-        let opener = bin.join("xdg-open");
-        fs::write(
-            &opener,
-            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$HOME/opened\"\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+        for name in ["xdg-open", "open"] {
+            let opener = bin.join(name);
+            fs::write(
+                &opener,
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$HOME/opened\"\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+            }
         }
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let mut child = cmd
