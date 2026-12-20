@@ -363,6 +363,8 @@ pub fn menu(db: &mut Library, path: &Path) -> Result<()> {
         "Copy folder path for Save As",
         "Browse notes folder",
         "Choose notes folder",
+        "Review notes folder",
+        "New note in notes folder",
     ]
     .map(str::to_owned);
     // Host-only Draft and clipboard helpers are unavailable in the sandbox.
@@ -383,6 +385,8 @@ pub fn menu(db: &mut Library, path: &Path) -> Result<()> {
             Some(5) => copy_location(db, true),
             Some(6) => crate::okf::browse::browse(),
             Some(7) => crate::okf::browse::choose_folder().map(|_| ()),
+            Some(8) => crate::okf::browse::review(),
+            Some(9) => crate::okf::browse::new_note(),
             _ => return Ok(()),
         };
         match result {

@@ -29,6 +29,7 @@ pub mod browse;
 mod capture;
 mod review;
 pub mod syncthing;
+pub mod ui;
 pub use review::Entry;
 use syncthing::merge;
 
@@ -352,62 +353,20 @@ impl Options {
                 sources,
                 new,
             } => {
-                let mut note = NewNote::new(title, resource.as_deref(), tags, text.as_deref())?;
-                if *draft || !sources.is_empty() {
-                    note = note.proposal(sources)?;
-                }
-                let status = if note.draft { "draft" } else { "stable" };
-                let (title, tags) = (note.title.clone(), note.tags.clone());
-                let folder = self.folder()?;
-                let dir = subfolder(into.as_deref())?;
-                let text = note.render(&dir)?;
-                let key = std::path::absolute(&folder)?.to_string_lossy().into_owned();
-                let hash = hex(&Sha256::digest(text.as_bytes()));
-                let (capture, retry) =
-                    capture::begin(&key, &hash, *new, || join(&dir, &note.file_name()))?;
-                let id = capture.id.clone();
-                let base = json!({"title": title, "tags": tags, "status": status});
-                let result = bounded(secs, move || {
-                    note.publish_at(&folder, &dir, &capture.path, &text, &capture.id)
-                });
-                let unconfirmed = |reason: String| -> Result<serde_json::Value> {
-                    let path = capture::get(&id)?.map(|c| c.path);
-                    Ok(merge(
-                        base.clone(),
-                        json!({
-                            "path": path, "saved": "unknown", "capture": id, "reason": reason,
-                            "next": "Check later, or run the same add again: Heddly finishes or \
-                                     confirms this note instead of making a copy. Add --new for a \
-                                     deliberate second copy."
-                        }),
-                    ))
-                };
-                let out = match result {
-                    None => unconfirmed(format!("the folder did not answer within {secs} s"))?,
-                    Some(Err(e)) if e.downcast_ref::<Unconfirmed>().is_some() => {
-                        unconfirmed(format!("{e:#}"))?
-                    }
-                    Some(Err(e)) => {
-                        // Nothing was written, so there is nothing to retry.
-                        capture::finish(&id)?;
-                        return Err(e);
-                    }
-                    Some(Ok((path, already))) => {
-                        capture::finish(&id)?;
-                        // Saved on this disk. Whether a sync tool has delivered
-                        // it elsewhere is a separate question: see `delivery`.
-                        let mut out = merge(base, json!({"path": path, "saved": "local"}));
-                        if retry {
-                            out["retried"] = json!(true);
-                        }
-                        if already {
-                            out["note"] = json!(
-                                "an earlier, unconfirmed add of this note had already landed"
-                            );
-                        }
-                        out
-                    }
-                };
+                let out = add(
+                    &self.folder()?,
+                    &AddSpec {
+                        title: title.clone(),
+                        resource: resource.clone(),
+                        tags: tags.clone(),
+                        text: text.clone(),
+                        into: into.clone(),
+                        draft: *draft,
+                        sources: sources.clone(),
+                        new: *new,
+                    },
+                    secs,
+                )?;
                 println!("{}", serde_json::to_string(&out)?);
                 if out["saved"] == "unknown" {
                     // EX_TEMPFAIL: not an error, not a success either.
@@ -1163,6 +1122,88 @@ fn read_head(path: &Path) -> Result<(String, u64)> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What to put in a new note. Shared by the CLI, the terminal menu and the
+/// graphical pickers.
+#[derive(Default, Clone)]
+pub struct AddSpec {
+    pub title: String,
+    pub resource: Option<String>,
+    pub tags: Vec<String>,
+    pub text: Option<String>,
+    pub into: Option<String>,
+    pub draft: bool,
+    pub sources: Vec<String>,
+    pub new: bool,
+}
+
+/// Create a note safely: never overwriting, and safe to repeat after an
+/// unconfirmed attempt (see `capture`). Returns `"saved": "local"`, or
+/// `"saved": "unknown"` with a capture id when the folder didn't answer.
+pub fn add(folder: &Path, spec: &AddSpec, secs: u64) -> Result<serde_json::Value> {
+    let folder = folder.to_owned();
+    let AddSpec {
+        title,
+        resource,
+        tags,
+        text,
+        into,
+        draft,
+        sources,
+        new,
+    } = spec;
+    let mut note = NewNote::new(title, resource.as_deref(), tags, text.as_deref())?;
+    if *draft || !sources.is_empty() {
+        note = note.proposal(sources)?;
+    }
+    let status = if note.draft { "draft" } else { "stable" };
+    let (title, tags) = (note.title.clone(), note.tags.clone());
+    let dir = subfolder(into.as_deref())?;
+    let text = note.render(&dir)?;
+    let key = std::path::absolute(&folder)?.to_string_lossy().into_owned();
+    let hash = hex(&Sha256::digest(text.as_bytes()));
+    let (capture, retry) = capture::begin(&key, &hash, *new, || join(&dir, &note.file_name()))?;
+    let id = capture.id.clone();
+    let base = json!({"title": title, "tags": tags, "status": status});
+    let result = bounded(secs, move || {
+        note.publish_at(&folder, &dir, &capture.path, &text, &capture.id)
+    });
+    let unconfirmed = |reason: String| -> Result<serde_json::Value> {
+        let path = capture::get(&id)?.map(|c| c.path);
+        Ok(merge(
+            base.clone(),
+            json!({
+                "path": path, "saved": "unknown", "capture": id, "reason": reason,
+                "next": "Check later, or run the same add again: Heddly finishes or \
+                         confirms this note instead of making a copy. Add --new for a \
+                         deliberate second copy."
+            }),
+        ))
+    };
+    let out = match result {
+        None => unconfirmed(format!("the folder did not answer within {secs} s"))?,
+        Some(Err(e)) if e.downcast_ref::<Unconfirmed>().is_some() => unconfirmed(format!("{e:#}"))?,
+        Some(Err(e)) => {
+            // Nothing was written, so there is nothing to retry.
+            capture::finish(&id)?;
+            return Err(e);
+        }
+        Some(Ok((path, already))) => {
+            capture::finish(&id)?;
+            // Saved on this disk. Whether a sync tool has delivered
+            // it elsewhere is a separate question: see `delivery`.
+            let mut out = merge(base, json!({"path": path, "saved": "local"}));
+            if retry {
+                out["retried"] = json!(true);
+            }
+            if already {
+                out["note"] = json!("an earlier, unconfirmed add of this note had already landed");
+            }
+            out
+        }
+    };
+    Ok(out)
 }
 
 /// A new note, ready to write. Only plain OKF keys: type, title, resource,

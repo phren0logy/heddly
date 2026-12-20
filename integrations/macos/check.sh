@@ -68,5 +68,10 @@ files={r["target"]:r for r in rows if r["kind"]=="file"}
 for i in range(1,11):
     row=files[os.path.join(os.environ["PANEL_TEST_DIR"],f"reopen-{i}.txt")]
     assert row["status"]=="present" and row["tags"]==["second"]'
+# The notes folder: selection and index stay inside the test folder.
+HEDDLY_OKF_CONFIG="$PANEL_TEST_DIR/okf.json" XDG_CACHE_HOME="$PANEL_TEST_DIR/cache" \
+    STHOMEDIR="$PANEL_TEST_DIR/no-syncthing" HOME="$PANEL_TEST_DIR" "$gui" --test-notes
+test -f "$PANEL_TEST_DIR/passed"
+rm "$PANEL_TEST_DIR/passed"
 HEDDLY_DB="$PANEL_TEST_DIR/smoke.db" target/release/Heddly.app/Contents/MacOS/Heddly --smoke-test
 echo "Mac picker passed"

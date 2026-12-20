@@ -18,6 +18,8 @@ use std::{
 #[derive(clap::Subcommand)]
 pub enum Launch {
     Browse,
+    /// The notes folder: browse, review and add notes.
+    Notes,
     /// Review existing tag suggestions for a local item by ID. Requires --review.
     Item {
         id: uuid::Uuid,
@@ -42,7 +44,7 @@ impl Launch {
     pub fn run(self, db: &Path, review: bool) -> Result<()> {
         ensure!(!db.as_os_str().is_empty(), "Missing library path");
         ensure!(
-            !review || !matches!(self, Self::Browse),
+            !review || !matches!(self, Self::Browse | Self::Notes),
             "review requires a target"
         );
         let item = matches!(self, Self::Item { .. });
@@ -55,6 +57,7 @@ impl Launch {
             Self::App { target } => json!({"kind":"app","target":target}),
             Self::Url { target } => json!({"kind":"url","target":target}),
             Self::Browse => json!({"kind":"browse"}),
+            Self::Notes => json!({"kind":"notes"}),
             Self::File { path } => {
                 json!({"kind":"file","target":std::path::absolute(path)?.to_str().context("Expected UTF-8 path")?})
             }
@@ -633,6 +636,7 @@ impl Session {
 pub fn run(path: &Path) -> Result<()> {
     let mut input = io::stdin().lock();
     let mut session = Session::default();
+    let mut notes = crate::okf::ui::Notes::default();
     let mut db = Library::open(path);
     loop {
         let mut line = String::new();
@@ -644,6 +648,14 @@ pub fn run(path: &Path) -> Result<()> {
                 line.len() <= 65536 && line.ends_with('\n'),
                 "Incomplete or oversized picker request"
             );
+            // The notes folder needs no library, so it works before setup.
+            let value: Value = serde_json::from_str(&line)?;
+            if value["op"]
+                .as_str()
+                .is_some_and(|op| op.starts_with("notes"))
+            {
+                return notes.handle(serde_json::from_value(value)?);
+            }
             let db = db
                 .as_mut()
                 .map_err(|_| anyhow::anyhow!("Cannot open the selected library"))?;

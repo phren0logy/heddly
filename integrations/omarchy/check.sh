@@ -136,6 +136,7 @@ ShellRoot {
                 loading:picker.loadingSuggestions,reviewing:picker.reviewing,offered:picker.offered,staged:picker.staged,destination:picker.destination,unused:picker.unused,counts:picker.counts,suspended:picker.suspended, hint:picker.fieldHint, rtl:picker.rtl, focus:picker.field.activeFocus,
                 bg:String(picker.colors.background),base:Commons.Style.font.baseSize,
                 radius:Commons.Style.cornerRadius,duration:Commons.Style.duration(60),
+                notesFolder:picker.notesFolder,notesSummary:picker.notesSummary,notesPins:picker.notesPins,notesDelivery:picker.notesDelivery,currentId:picker.currentId,
                 basketCount:picker.basket.length,picked:picker.picked,projectTags:picker.projectTags,title:picker.title, native:picker.nativeTags,pins:picker.pins,discard:picker.discard,tags:picker.tags, query:picker.field.text, rows:picker.rows, pending:picker.pending})
         }
     }
@@ -154,6 +155,8 @@ expect() {
     exit 1
 }
 expect '.opened == false'
+# HEDDLY_CHECK=notes runs only the notes folder steps, for a quick or loaded machine.
+if [[ ${HEDDLY_CHECK:-all} == all ]]; then
 integrations/desktop/heddly-desktop "$file"
 expect '.mode=="edit" and .pending==null and .tags==["2026","Finance"] and .primaryKey=="Ctrl+Enter" and (.guide|contains("Ctrl+B"))'
 wtype -s 40 travel -k Return -s 600 -M ctrl -k Return -m ctrl &
@@ -662,6 +665,77 @@ expect '.opened and (.message|contains("changed tag"))'
 test -z "$(heddly find after-review)"
 ipc dismiss
 expect '.opened==false'
+fi
+# Notes folder (OKF): choose it in the overlay with no CLI step, filter by tag,
+# follow inbound changes, review, propose, go offline, switch and open.
+notes="$D/Personal"; starter="$D/Starter"
+mkdir -p "$notes/Proposals" "$starter"
+printf -- '---\nokf_version: "0.3"\n---\n' > "$notes/index.md"
+cp "$notes/index.md" "$starter/index.md"
+printf -- '---\nstandard: PortableAI\ndocument_type: software-project\nspec_version: "0.3"\ndocument_name: Orchard\ntype: Project\ntitle: Orchard\ntags: [sync, orchard]\n---\nSync requires explicit Send after reconnect.\n' > "$notes/orchard.md"
+printf -- '---\ntype: Project\ntitle: Orchard (old)\nstatus: deprecated\nsuperseded_by: orchard.md\ntags: [sync]\n---\nSync was automatic.\n' > "$notes/old.md"
+printf -- '---\ntype: Note\ntitle: Trial\nstatus: draft\nstale_after: 2026-12-18T00:00:00Z\ntags: [trial]\n---\nTrying.\n' > "$notes/trial.md"
+printf -- '---\nstandard: PortableAI\ndocument_type: persona\nspec_version: "0.3"\ndocument_name: Kit\ntype: Persona\ntitle: Kit\ntags: [persona]\n---\n## Private\n\nReminder: take the umbrella on Thursday.\n' > "$notes/kit.md"
+kit=$(sha256sum < "$notes/kit.md")
+heddly-overlay notes
+expect '.mode=="notesFolder" and .pending==null'
+wtype -s 30 "$notes" -s 100 -k Return
+expect '.mode=="notes" and .pending==null and ([.rows[].id]==["kit.md","orchard.md","trial.md","old.md"])' 200
+expect '(.notesSummary|contains("4 of 4 notes") and contains("local only")) and (.guide|contains("Ctrl+N"))'
+if state | grep -q umbrella; then echo "note text reached the overlay"; exit 1; fi
+state | jq -e '.rows[] | select(.id=="old.md") | .detail | contains("deprecated") and contains("replaced by orchard.md")' >/dev/null
+state | jq -e '.rows[] | select(.id=="trial.md") | .detail | contains("draft · overdue for review")' >/dev/null
+wtype -s 50 syn -s 200 -k Tab
+expect '.notesPins==["sync"] and ([.rows[].id]==["orchard.md","old.md"]) and .pending==null' 200
+wtype -s 50 -k Down
+expect '.currentId=="old.md"'
+# Inbound changes appear by themselves; the highlight stays on its note.
+printf -- '---\ntype: Note\ntitle: Arrived\ntags: [sync]\n---\nNew from the phone.\n' > "$notes/arrived.md"
+printf -- '---\ntype: Project\ntitle: Orchard\ntags: [sync]\n---\nOther text.\n' > "$notes/orchard.sync-conflict-20261219-101010-ABCDEFG.md"
+expect '([.rows[].id]|index("arrived.md"))!=null and .currentId=="old.md"' 300
+expect '.rows[] | select(.id=="orchard.md") | .detail | contains("has conflicting copies")' 200
+# The highlighted note disappears: Enter only warns, it never opens another.
+opened_before=$(cat "$D/opened" 2>/dev/null || true)
+rm "$notes/old.md"
+expect '([.rows[].id]|index("old.md"))==null' 300
+wtype -s 50 -k Return
+expect '.opened and (.message|contains("list changed"))'
+test "$(cat "$D/opened" 2>/dev/null || true)" = "$opened_before"
+# Review lists conflicts, drafts and overdue notes.
+wtype -s 50 -M ctrl -k r -m ctrl
+expect '.mode=="notesReview" and .pending==null and ([.rows[].name]|any(startswith("Conflicting copy: orchard.sync-conflict"))) and ([.rows[].name]|index("Overdue: trial.md"))!=null' 200
+wtype -s 50 -k Escape
+expect '.mode=="notes"'
+# A draft proposal about the highlighted note, saved under Proposals.
+wtype -s 50 orchard.md
+expect '[.rows[].id]==["orchard.md"] and .pending==null' 200
+wtype -s 50 -M ctrl -k n -m ctrl
+expect '.mode=="notesNew" and ([.rows[].action]==["notesSave","notesPropose"])'
+wtype -s 30 "Send reminder" -s 150 -k Down -s 150 -k Return
+expect '.mode=="notes" and (.message|contains("Saved Proposals/send-reminder-")) and (.notesDelivery|contains("no sync peers"))' 200
+proposal=$(ls "$notes"/Proposals/send-reminder-*.md)
+grep -q '^status: draft$' "$proposal"
+grep -q '^  - resource: "../orchard.md"$' "$proposal"
+grep -q '^tags: \["sync"\]$' "$proposal"
+# Offline: the last view stays, marked as such. Then it comes back.
+mv "$notes" "$D/away"
+expect '(.notesSummary|contains("offline, showing last view")) and (.rows|length)>0' 300
+mv "$D/away" "$notes"
+expect '(.notesSummary|contains("offline")|not) and .pending==null' 300
+# Switched elsewhere (here by the CLI): the overlay follows, nothing stale stays.
+heddly okf use "$starter" >/dev/null
+expect '(.notesFolder|endswith("/Starter")) and .rows==[] and .notesPins==[] and (.message|contains("Now showing"))' 300
+# Switch back from the overlay and open a note by its path.
+wtype -s 50 -M ctrl -k o -m ctrl -s 150 -M ctrl -k a -m ctrl -s 30 "$notes" -s 100 -k Return
+expect '(.notesFolder|endswith("/Personal")) and .mode=="notes" and .pending==null' 200
+wtype -s 50 kit
+expect '[.rows[].id]==["kit.md"] and .pending==null' 200
+wtype -s 50 -k Return
+expect '.opened==false'
+test "$(cat "$D/opened")" = "$notes/kit.md"
+test "$(sha256sum < "$notes/kit.md")" = "$kit"
+echo "Notes folder overlay passed"
+if [[ ${HEDDLY_CHECK:-all} == all ]]; then
 # Time a key sent just after shell delivery. The headless compositor cannot
 # reproduce Hyprland's frame reveal or measure the user's global shortcut.
 for n in 100 10000; do
@@ -684,4 +758,5 @@ PYINDEX
 done
 if grep -E 'ERROR|Picker.qml.*(Error|warning|undefined|Unable to assign)|Binding loop' "$D/qs.log"; then exit 1; fi
 source integrations/omarchy/check-workspace.sh
+fi
 echo "Headless overlay passed"

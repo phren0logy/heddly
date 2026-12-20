@@ -140,6 +140,7 @@ func launchRequest(_ data: Data) throws -> Message {
           db.hasPrefix("/"), let kind = payload["kind"] as? String
     else { throw PilotError("Invalid picker request.") }
     if kind == "browse" { return [:] }
+    if kind == "notes" { return ["notes": true] }
     guard let target = payload["target"] as? String else { throw PilotError("Missing target.") }
     var request: Message = ["op":"begin", "kind":kind, "target":target]
     if kind == "review" {
