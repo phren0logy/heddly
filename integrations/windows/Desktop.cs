@@ -21,6 +21,7 @@ namespace Heddly {
 
         static string[] Request(string[] args) {
             if (args.Length == 0) return new[] {"browse", ""};
+            if (args.Length == 1 && args[0] == "--notes") return new[] {"notes", ""};
             if (args.Length == 2 && args[0] == "--file" && Path.IsPathRooted(args[1]))
                 return new[] {"file", args[1]};
             if (args.Length == 1 && args[0] == "--summon") {
@@ -29,7 +30,7 @@ namespace Heddly {
                     if ((string)data["db"] != Environment.GetEnvironmentVariable("HEDDLY_DB"))
                         throw new InvalidDataException("Library mismatch.");
                     var kind = (string)data["kind"];
-                    if (kind == "browse") return new[] {kind,""};
+                    if (kind == "browse" || kind == "notes") return new[] {kind,""};
                     if (kind == "file" || kind == "url" || kind == "app" || kind == "draft")
                         return new[] {kind, (string)data["target"]};
                 }

@@ -10,7 +10,7 @@ try {
         "/lib:$fx","/lib:$fx\WPF",'/reference:PresentationCore.dll,PresentationFramework.dll,WindowsBase.dll,System.Xaml.dll,System.Web.Extensions.dll,System.Windows.Forms.dll,System.Drawing.dll',
         '/win32icon:integrations\windows\heddly.ico',
         '/resource:integrations\windows\Picker.xaml,Picker.xaml',
-        'integrations\windows\Desktop.cs','integrations\windows\Picker.cs','integrations\windows\Worker.cs')
+        'integrations\windows\Desktop.cs','integrations\windows\Picker.cs','integrations\windows\Notes.cs','integrations\windows\Worker.cs')
     & $csc /target:winexe /out:target\release\HeddlyPicker.exe @flags
     if ($LASTEXITCODE) { throw 'Picker build failed' }
     if ($Test -or $Probe) {
