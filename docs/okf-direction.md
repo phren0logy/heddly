@@ -37,6 +37,35 @@ Heddly is the tagging app for an OKF folder. OKF makes tags portable. Heddly mak
 | SQLite as the source of truth | SQLite as a search index that can be deleted and rebuilt |
 | Library format versions and sync upgrades | OKF's own `okf_version` |
 
+### A crate and an app
+
+Heddly splits into two parts in the same repository.
+
+**`heddly-core`, a Rust library crate, holds the tagging rules:**
+
+- read and change tags without touching the rest of the file;
+- match hierarchical tags, so `home` finds `home/kitchen`;
+- create and find cards;
+- plan and resume renames;
+- merge conflict copies;
+- build the index.
+
+Other Rust apps, such as Dashtext, link it so every app follows the same rules. It has no user interface, background process or settings.
+
+**The Heddly app is built on the crate** and holds everything that needs a running program or a person:
+
+- the pickers and Super+Y;
+- the CLI and JSON API for apps and agents;
+- the index that watches the folder for changes;
+- file link repair;
+- the merge service on Strix;
+- the review list for conflicts that need a person;
+- suggestions, including the local model.
+
+Why not the crate alone: only one place should merge conflicts, or merges create new conflicts. File repair, the picker and conflict review also need a running program and a person. Why not the app alone: agents and other apps write these files directly, and without shared code they drift apart on tag spelling, card paths and safe writes.
+
+Publish the crate only when another app needs it. Until then, keep it as a separate package in this repository. Also write the conventions down as a short spec: `/` for hierarchy, card paths and `file://DEVICE` links. An app in another language can then follow them without the crate. Agents need neither part to read tags. They use Heddly only to hand a proposed edit to a person for review.
+
 ## Folder layout
 
 Everything lives in one OKF folder, copied to every device. Markdown documents anywhere in the folder are tagged in place. They need no card.
@@ -140,3 +169,31 @@ Use synthetic data in a disposable folder, copied by Syncthing between Strix, th
 5. **Email card.** Use the Gmail connector to create one email card through the picker.
 
 If experiments 1–3 pass, build the new storage layer behind the existing pickers. Then remove the old engine.
+
+## Experiment 1 results
+
+**Phase A passed, December 19, 2026.** Three isolated Syncthing 2.2.0 instances ran on Strix, named strix, mac and xps. They connected only over loopback. Mac and xps went offline and edited the same ten cards, then reconnected mac first, xps first, and both together. A [prototype of the merge rules](../bench/okf-merge/README.md) ran on the strix copy.
+
+| Case | Result in all three orders |
+| --- | --- |
+| Tags added on both sides | Merged |
+| Tag added on one side, a different tag removed on the other | Merged |
+| Tag removed on one side, another added on the other | Merged. The removal stuck. |
+| Tag change plus a body edit | Merged |
+| Title change plus a tag change | Merged |
+| Unknown header field present on both sides | Merged. The field was kept unchanged. |
+| The same change on both sides | No conflict. Syncthing saw identical files. |
+| Change on one side only | No conflict |
+| Two different body edits | Left for review, as intended |
+| Deleted on one side, edited on the other | No conflict. Syncthing kept the edited file. |
+
+After each merge, all three copies settled to identical files with no new conflicts.
+
+**Findings to carry into the design:**
+
+- **Tag order follows the newer version.** Syncthing keeps the newer file at the original path, so the merged list starts with that side's tags. Tag order has no meaning, so this is acceptable.
+- **One conflict can leave two identical copies.** In one run, the two body edits left two conflict copies with the same content. Heddly must delete a conflict copy identical to the original or to another copy, and show only distinct versions for review.
+- **An edit beats a delete.** If one device deletes a card while another edits it, the card comes back. Deleting a card is therefore not final until every device has seen it. Tell users.
+- **With a base, the "added versus removed" rule never applies.** Relative to one base, a tag can only be added by both sides or removed by both sides. The rule only matters when there is no base.
+
+**Not yet tested: phase B.** Repeat with real machines: Strix, the Mac and the XPS over Tailscale, with a laptop that is actually offline or asleep. This checks macOS file notifications, case-insensitive file names on the Mac and real network delays. It changes nothing in the merge rules.
