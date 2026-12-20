@@ -650,3 +650,253 @@ fn unconfirmed_adds_are_retried_without_duplicates() {
         1
     );
 }
+
+/// A graphical picker's view of Heddly: one worker, one JSON line per request.
+struct Worker {
+    child: Child,
+    input: std::process::ChildStdin,
+    output: BufReader<std::process::ChildStdout>,
+}
+
+impl Worker {
+    fn start(env: &Env) -> Self {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_heddly"));
+        let home = env.path("home");
+        // A fake opener records what would be opened.
+        let bin = env.path("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let opener = bin.join("xdg-open");
+        fs::write(
+            &opener,
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$HOME/opened\"\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let mut child = cmd
+            .arg("--db")
+            .arg(env.path("home/library.db"))
+            .arg("overlay")
+            .env("HEDDLY_OKF_CONFIG", env.path("home/okf.json"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_STATE_HOME", home.join("state"))
+            .env("STHOMEDIR", env.path("no-syncthing"))
+            .env("PATH", path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            input,
+            output,
+        }
+    }
+    fn ask(&mut self, request: Value) -> Value {
+        use std::io::Write;
+        writeln!(self.input, "{request}").unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("bad reply {line:?}"))
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn ids(reply: &Value) -> Vec<String> {
+    reply["rows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no rows: {reply}"))
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn graphical_pickers_get_the_whole_notes_workflow() {
+    use serde_json::json;
+    let env = Env::new();
+    let personal = env.path("Personal");
+    let starter = env.path("Starter");
+    fixture(&personal);
+    write(
+        &starter.join("index.md"),
+        "---\nokf_version: \"0.3\"\n---\n",
+    );
+    let mut w = Worker::start(&env);
+
+    // No CLI step first: the picker asks, then chooses the folder itself.
+    let empty = w.ask(json!({"op": "notes", "folder": null}));
+    assert!(empty["folder"].is_null());
+    assert!(
+        empty["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Choose a notes folder")
+    );
+    let list = w.ask(json!({"op": "notes_folder", "path": personal}));
+    let folder = list["folder"].as_str().unwrap().to_owned();
+    assert_eq!(ids(&list), ["kit.md", "orchard.md", "trial.md", "old.md"]);
+    let summary = list["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("4 of 4 notes") && summary.contains("local only"),
+        "{summary}"
+    );
+    let row = |reply: &Value, id: &str| -> Value {
+        reply["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row(&list, "kit.md")["type"], "Persona");
+    assert!(
+        row(&list, "trial.md")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("draft · overdue for review")
+    );
+    assert!(
+        row(&list, "old.md")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("replaced by orchard.md")
+    );
+    assert_eq!(row(&list, "orchard.md")["attention"], false);
+    for word in BODY_WORDS {
+        assert!(!list.to_string().contains(word), "{word} leaked");
+    }
+    // Tag filter and text search.
+    let synced = w.ask(json!({"op": "notes", "folder": folder, "tags": ["SYNC"]}));
+    assert_eq!(ids(&synced), ["orchard.md", "old.md"]);
+    let typed = w.ask(json!({"op": "notes", "folder": folder, "text": "KIT"}));
+    assert_eq!(ids(&typed), ["kit.md"]);
+    assert!(list["tags"].as_array().unwrap().contains(&json!("persona")));
+
+    // Inbound changes appear on the next poll; ids stay put.
+    write(
+        &personal.join("arrived.md"),
+        "---\ntype: Note\ntitle: Arrived\ntags: [sync]\n---\nNew from the phone.\n",
+    );
+    write(
+        &personal.join("orchard.sync-conflict-20261219-101010-ABCDEFG.md"),
+        "---\ntype: Project\ntitle: Orchard\ntags: [sync]\n---\nOther text.\n",
+    );
+    let polled = w.ask(json!({"op": "notes", "folder": folder, "tags": ["sync"]}));
+    assert!(ids(&polled).contains(&"arrived.md".to_owned()));
+    assert!(
+        row(&polled, "orchard.md")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("has conflicting copies")
+    );
+    assert!(!polled.to_string().contains("New from the phone"));
+
+    // Review, with rows that open notes.
+    let review = w.ask(json!({"op": "notes_review", "folder": folder}));
+    let names: Vec<&str> = review["review"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("Conflicting copy: orchard.sync-conflict")),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"Overdue: trial.md") && names.contains(&"Draft: trial.md"),
+        "{names:?}"
+    );
+
+    // A draft proposal about the selected note, filed under Proposals.
+    fs::create_dir(personal.join("Proposals")).unwrap();
+    let added = w.ask(
+        json!({"op": "notes_add", "folder": folder, "title": "Send reminder",
+        "tags": ["sync"], "source": "orchard.md"}),
+    );
+    let path = added["path"].as_str().unwrap().to_owned();
+    assert!(path.starts_with("Proposals/send-reminder-"), "{added}");
+    assert_eq!(
+        (added["saved"].as_str(), added["status"].as_str()),
+        (Some("local"), Some("draft"))
+    );
+    assert_eq!(added["delivery"], "saved on this device · no sync peers");
+    assert!(
+        fs::read_to_string(personal.join(&path))
+            .unwrap()
+            .contains("  - resource: \"../orchard.md\"\n")
+    );
+    let watched = w.ask(json!({"op": "notes", "folder": folder, "watch": path}));
+    assert_eq!(
+        watched["delivery"]["text"],
+        "saved on this device · no sync peers"
+    );
+    assert_eq!(
+        fs::read_to_string(personal.join("orchard.md")).unwrap(),
+        ORCHARD
+    );
+
+    // Offline: the last view stays, marked as such. Then it comes back.
+    let away = env.path("Personal-away");
+    fs::rename(&personal, &away).unwrap();
+    let offline = w.ask(json!({"op": "notes", "folder": folder}));
+    assert_eq!(offline["state"], "offline");
+    assert!(
+        offline["summary"]
+            .as_str()
+            .unwrap()
+            .contains("offline, showing last view")
+    );
+    assert!(ids(&offline).contains(&"kit.md".to_owned()));
+    fs::rename(&away, &personal).unwrap();
+    assert_eq!(
+        w.ask(json!({"op": "notes", "folder": folder}))["state"],
+        "online"
+    );
+
+    // Switched elsewhere (here, by the CLI): the picker is told, and old ids
+    // can't be opened.
+    env.okf(&["use", starter.to_str().unwrap()]);
+    let switched = w.ask(json!({"op": "notes", "folder": folder, "tags": ["sync"]}));
+    assert_eq!(switched["changed"], true);
+    assert_ne!(switched["folder"].as_str().unwrap(), folder);
+    assert!(ids(&switched).is_empty());
+    let stale = w.ask(json!({"op": "notes_open", "folder": folder, "id": "kit.md"}));
+    assert!(
+        stale["error"].as_str().unwrap().contains("changed"),
+        "{stale}"
+    );
+    assert!(w.ask(json!({"op": "notes_add", "folder": folder, "title": "X"}))["error"].is_string());
+
+    // Opening: only notes in the current folder, by id.
+    let list = w.ask(json!({"op": "notes_folder", "path": personal}));
+    let folder = list["folder"].as_str().unwrap().to_owned();
+    let outside = w.ask(json!({"op": "notes_open", "folder": folder, "id": "../Starter/index.md"}));
+    assert!(outside["error"].is_string());
+    let opened = w.ask(json!({"op": "notes_open", "folder": folder, "id": "kit.md"}));
+    assert_eq!(opened["done"], true, "{opened}");
+    assert_eq!(
+        fs::read_to_string(env.path("home/opened")).unwrap().trim(),
+        personal.join("kit.md").to_str().unwrap()
+    );
+    assert_eq!(fs::read_to_string(personal.join("kit.md")).unwrap(), KIT);
+}

@@ -31,11 +31,26 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
     private var offered: [String] = []
     private var staged: [String] = []
 
+    // The notes folder (OKF). Every reply names its folder; a different one
+    // drops filters and selection, so collections never mix. Rows are kept by
+    // path, and an update that removes the highlighted note makes the next
+    // Return only warn.
+    private var notesMode = false
+    private var notesReviewing = false
+    private var notesFolder: String?
+    private var notesPins: [String] = []
+    private var notesTags: [String] = []
+    private var notesWatch: String?
+    private var notesDelivery = ""
+    private var notesMoved = false
+    private var notesPoll: Timer?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         configurePanel()
         if let launch {
             show()
-            if !launch.isEmpty { action(launch) }
+            if launch["notes"] as? Bool == true { enterNotes() }
+            else if !launch.isEmpty { action(launch) }
             return
         }
         NSApp.servicesProvider = self
@@ -51,6 +66,7 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         }
         add("Search Heddly", #selector(show))
         add("Tag a File…", #selector(chooseFile))
+        add("Notes Folder…", #selector(showNotes))
         menu.addItem(.separator())
         add("Quit Heddly", #selector(quit))
         status.menu = menu
@@ -143,7 +159,11 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
             panel.makeKeyAndOrderFront(nil)
         }
         panel.makeFirstResponder(field)
-        guard worker == nil else { return }
+        guard worker == nil else {
+            // Resuming: show what arrived while the panel was hidden.
+            if notesMode && !busy { notesRefresh() }
+            return
+        }
         do {
             let session = try Worker()
             worker = session
@@ -152,6 +172,7 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
                 self.review(event)
             }
             editing = false
+            leaveNotes()
             pins = []
             heading.stringValue = "Heddly"
             field.stringValue = ""
@@ -256,6 +277,7 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         staged = []
         review([:])
         busy = false
+        leaveNotes()
         if launch != nil && !testing { NSApp.terminate(nil) }
         field.isEnabled = true
     }
@@ -277,6 +299,7 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
             default: break
             }
         }
+        if notesMode { return handleNotes(event, flags) }
         guard flags.isEmpty || (flags == .command && event.keyCode == 36) else { return false }
         if busy { return true }
         let index = table.selectedRow
@@ -314,6 +337,11 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
 
     @objc private func activateRow() {
         guard !busy else { return }
+        if notesMode {
+            notesMoved = false
+            openNote()
+            return
+        }
         let text = field.stringValue
         if !editing && ["/","https://","http://","file://"].contains(where: text.hasPrefix) {
             action(["op":"target","text":text])
@@ -337,6 +365,7 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
     func controlTextDidChange(_ notification: Notification) { refresh() }
 
     private func refresh() {
+        if notesMode { notesRefresh(); return }
         revision += 1
         let current = revision
         searchTask?.cancel()
@@ -406,6 +435,266 @@ final class Picker: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         }
     }
 
+    // MARK: Notes folder
+
+    @objc private func showNotes() {
+        show()
+        guard !busy, !editing else { return }
+        enterNotes()
+    }
+
+    private func enterNotes() {
+        notesMode = true
+        notesReviewing = false
+        heading.stringValue = "Notes"
+        field.stringValue = ""
+        field.placeholderString = "Filter notes by title or path"
+        notesPoll?.invalidate()
+        // Follow inbound changes while the panel is open. Heddly rereads
+        // changed files only, and every folder access is time-limited.
+        notesPoll = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.notesMode, !self.busy, self.panel.isVisible || self.testing else { return }
+                self.notesRefresh()
+            }
+        }
+        notesRefresh()
+    }
+
+    private func leaveNotes() {
+        notesPoll?.invalidate()
+        notesPoll = nil
+        notesMode = false
+        notesReviewing = false
+        notesFolder = nil
+        notesPins = []
+        notesTags = []
+        notesWatch = nil
+        notesDelivery = ""
+        notesMoved = false
+    }
+
+    private func notesRefresh() {
+        guard let worker else { return }
+        revision += 1
+        let current = revision
+        searchTask?.cancel()
+        var request: Message
+        if notesReviewing, let folder = notesFolder {
+            request = ["op": "notes_review", "folder": folder]
+        } else {
+            request = ["op": "notes", "text": field.stringValue, "tags": notesPins,
+                       "folder": notesFolder ?? NSNull()]
+            if let watch = notesWatch { request["watch"] = watch }
+        }
+        worker.send(request) { [weak self] result in
+            guard let self, self.worker === worker, current == self.revision, self.notesMode else { return }
+            do { self.receiveNotes(request, try result.get()) }
+            catch { self.help.stringValue = error.localizedDescription }
+        }
+    }
+
+    private func receiveNotes(_ request: Message, _ reply: Message) {
+        let folder = reply["folder"] as? String
+        if notesFolder != nil && folder != notesFolder {
+            notesPins = []
+            notesWatch = nil
+            notesDelivery = ""
+            notesReviewing = false
+            field.stringValue = ""
+            rows = []
+            context.stringValue = "Now showing " + (folder ?? "no folder")
+        }
+        notesFolder = folder
+        if let delivery = reply["delivery"] as? Message, delivery["id"] as? String == notesWatch {
+            notesDelivery = delivery["text"] as? String ?? ""
+        }
+        guard folder != nil else {
+            heading.stringValue = "Notes"
+            context.stringValue = "No notes folder chosen yet."
+            help.stringValue = "⌘O Choose a notes folder     Esc Close"
+            rows = []
+            table.reloadData()
+            return
+        }
+        if request["op"] as? String == "notes_review" {
+            keepRows(reply["review"] as? [Message] ?? [])
+            heading.stringValue = "Review notes"
+            help.stringValue = "↩ Open note     ⌘N New     Esc Back"
+            return
+        }
+        notesTags = reply["tags"] as? [String] ?? []
+        heading.stringValue = "Notes" + (notesPins.isEmpty ? "" : " · " + notesPins.map { "#" + $0 }.joined(separator: " "))
+        var summary = reply["summary"] as? String ?? ""
+        if let watch = notesWatch, !notesDelivery.isEmpty { summary += "\nLast saved \(watch): \(notesDelivery)" }
+        context.stringValue = summary
+        let typed = field.stringValue.lowercased()
+        let pin = notesTags.first { !notesPins.contains($0) && (typed.isEmpty || $0.lowercased().contains(typed)) }
+        help.stringValue = "↩ Open     ⌘N New     ⌘R Review     ⌘O Folder     Esc Back" + (pin.map { "     ⇥ #" + $0 } ?? "")
+        keepRows(reply["rows"] as? [Message] ?? [])
+    }
+
+    private func keepRows(_ next: [Message]) {
+        let keep = rows.indices.contains(table.selectedRow) ? rows[table.selectedRow]["id"] as? String : nil
+        rows = next
+        table.reloadData()
+        let index = keep.flatMap { id in rows.firstIndex { $0["id"] as? String == id } }
+        if keep != nil && index == nil { notesMoved = true }
+        if !rows.isEmpty { select(index ?? 0) }
+    }
+
+    private func handleNotes(_ event: NSEvent, _ flags: NSEvent.ModifierFlags) -> Bool {
+        if flags == .command {
+            guard !busy, !event.isARepeat else { return true }
+            switch Int(event.keyCode) {
+            case kVK_ANSI_N: newNote()
+            case kVK_ANSI_R where notesFolder != nil:
+                notesReviewing = true
+                field.stringValue = ""
+                notesRefresh()
+            case kVK_ANSI_O: chooseNotesFolder()
+            default: return false
+            }
+            return true
+        }
+        guard flags.isEmpty else { return false }
+        if busy { return true }
+        switch Int(event.keyCode) {
+        case kVK_Escape:
+            if notesReviewing { notesReviewing = false; field.stringValue = ""; notesRefresh() }
+            else if !field.stringValue.isEmpty { field.stringValue = ""; notesRefresh() }
+            else if !notesPins.isEmpty { notesPins.removeLast(); notesRefresh() }
+            else { panel.close() }
+        case kVK_UpArrow, kVK_DownArrow:
+            guard !rows.isEmpty else { return true }
+            notesMoved = false
+            select(min(rows.count - 1, max(0, table.selectedRow + (event.keyCode == kVK_UpArrow ? -1 : 1))))
+        case kVK_Tab:
+            let typed = field.stringValue.lowercased()
+            if !notesReviewing, let tag = notesTags.first(where: {
+                !notesPins.contains($0) && (typed.isEmpty || $0.lowercased().contains(typed)) }) {
+                notesPins.append(tag)
+                field.stringValue = ""
+                notesRefresh()
+            }
+        case kVK_Delete where field.stringValue.isEmpty && !notesPins.isEmpty && !notesReviewing:
+            notesPins.removeLast()
+            notesRefresh()
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            guard !event.isARepeat else { return true }
+            openNote()
+        default: return false
+        }
+        return true
+    }
+
+    private func openNote() {
+        guard let folder = notesFolder else { chooseNotesFolder(); return }
+        guard rows.indices.contains(table.selectedRow), let id = rows[table.selectedRow]["id"] as? String else { return }
+        if notesMoved {
+            notesMoved = false
+            help.stringValue = "The list changed. Check the highlighted note, then press Return again."
+            return
+        }
+        notesAction(["op": "notes_open", "folder": folder, "id": id])
+    }
+
+    private func chooseNotesFolder() {
+        guard !busy else { return }
+        let chooser = NSOpenPanel()
+        chooser.canChooseDirectories = true
+        chooser.canChooseFiles = false
+        chooser.allowsMultipleSelection = false
+        chooser.prompt = "Use Folder"
+        chooser.message = "Choose the folder of notes to browse. Heddly never changes existing notes."
+        chooser.beginSheetModal(for: panel) { [weak self] result in
+            MainActor.assumeIsolated {
+                if result == .OK, let url = chooser.url { self?.useNotesFolder(url.path) }
+            }
+        }
+    }
+
+    func useNotesFolder(_ path: String) {
+        notesAction(["op": "notes_folder", "path": path])
+    }
+
+    private func newNote() {
+        guard let folder = notesFolder else { chooseNotesFolder(); return }
+        let source = !notesReviewing && rows.indices.contains(table.selectedRow) ? rows[table.selectedRow]["id"] as? String : nil
+        let alert = NSAlert()
+        alert.messageText = "New note"
+        alert.informativeText = notesPins.isEmpty ? "Saved as a new file. Existing notes are never changed."
+            : "Tags: " + notesPins.joined(separator: ", ") + ". Saved as a new file; existing notes are never changed."
+        let title = NSTextField(frame: NSRect(x: 0, y: 28, width: 320, height: 24))
+        title.placeholderString = "Title"
+        let propose = NSButton(checkboxWithTitle: source.map { "Draft proposal about " + $0 } ?? "Save as a draft proposal",
+                               target: nil, action: nil)
+        propose.frame = NSRect(x: 0, y: 0, width: 320, height: 22)
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 54))
+        box.addSubview(title)
+        box.addSubview(propose)
+        alert.accessoryView = box
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = title
+        alert.beginSheetModal(for: panel) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard let self, response == .alertFirstButtonReturn else { return }
+                let name = title.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { self.help.stringValue = "A new note needs a title."; return }
+                let draft = propose.state == .on
+                self.saveNote(folder: folder, title: name, source: draft ? source : nil, draft: draft)
+            }
+        }
+    }
+
+    func saveNote(folder: String, title: String, source: String?, draft: Bool) {
+        var request: Message = ["op": "notes_add", "folder": folder, "title": title,
+                                "tags": notesPins, "draft": draft]
+        if let source { request["source"] = source }
+        notesAction(request)
+    }
+
+    private func notesAction(_ request: Message) {
+        guard let worker, !busy else { return }
+        revision += 1
+        busy = true
+        field.isEnabled = false
+        worker.send(request) { [weak self] result in
+            guard let self, self.worker === worker else { return }
+            self.busy = false
+            self.field.isEnabled = true
+            self.panel.makeFirstResponder(self.field)
+            do {
+                let reply = try result.get()
+                if reply["done"] as? Bool == true { self.panel.close(); return }
+                if reply["added"] as? Bool == true {
+                    if reply["saved"] as? String == "local" {
+                        self.notesWatch = reply["path"] as? String
+                        self.notesDelivery = reply["delivery"] as? String ?? ""
+                        self.help.stringValue = "Saved " + (self.notesWatch ?? "")
+                    } else {
+                        self.notesWatch = nil
+                        self.help.stringValue = "Not confirmed: " + (reply["reason"] as? String ?? "") +
+                            ". Save the same note again to finish it without a copy."
+                    }
+                    self.notesReviewing = false
+                    self.notesRefresh()
+                    return
+                }
+                if reply["notes"] as? Bool == true {
+                    self.notesReviewing = false
+                    self.field.stringValue = ""
+                    self.receiveNotes(request, reply)
+                }
+            } catch {
+                self.help.stringValue = error.localizedDescription
+                // A changed folder: show the current one.
+                self.notesRefresh()
+            }
+        }
+    }
+
     private func select(_ index: Int) {
         table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
         table.scrollRowToVisible(index)
@@ -471,8 +760,8 @@ extension Picker {
     func testPanel() throws {
         testing = true
         configurePanel()
-        func waitFor(line: Int = #line, _ state: () -> Bool) throws {
-            let end = Date().addingTimeInterval(5)
+        func waitFor(line: Int = #line, seconds: Double = 5, _ state: () -> Bool) throws {
+            let end = Date().addingTimeInterval(seconds)
             while !state() {
                 guard Date() < end else { throw PilotError("Panel timeout at line \(line): " + help.stringValue) }
                 RunLoop.main.run(until: Date().addingTimeInterval(0.01))
@@ -561,6 +850,73 @@ extension Picker {
                 field.stringValue = ""
                 key(kVK_Return, .command)
             }
+        } else if CommandLine.arguments.contains("--test-notes") {
+            // Synthetic Pilot 01 notes: choose, filter, follow changes, review,
+            // propose, go offline and switch. Never opens a note on the test desktop.
+            let notes = folder + "/Personal", starter = folder + "/Starter"
+            let fm = FileManager.default
+            try fm.createDirectory(atPath: notes + "/Proposals", withIntermediateDirectories: true)
+            try fm.createDirectory(atPath: starter, withIntermediateDirectories: true)
+            func put(_ path: String, _ text: String) throws { try Data(text.utf8).write(to: URL(fileURLWithPath: path)) }
+            try put(notes + "/index.md", "---\nokf_version: \"0.3\"\n---\n")
+            try put(starter + "/index.md", "---\nokf_version: \"0.3\"\n---\n")
+            try put(notes + "/orchard.md", "---\ntype: Project\ntitle: Orchard\ntags: [sync]\n---\nSync requires explicit Send after reconnect.\n")
+            try put(notes + "/old.md", "---\ntype: Project\ntitle: Orchard (old)\nstatus: deprecated\nsuperseded_by: orchard.md\ntags: [sync]\n---\nSync was automatic.\n")
+            try put(notes + "/trial.md", "---\ntype: Note\ntitle: Trial\nstatus: draft\nstale_after: 2026-12-18T00:00:00Z\n---\nTrying.\n")
+            let kit = "---\nstandard: PortableAI\ndocument_type: persona\nspec_version: \"0.3\"\ndocument_name: Kit\ntype: Persona\ntitle: Kit\ntags: [persona]\n---\n## Private\n\nReminder: take the umbrella on Thursday.\n"
+            try put(notes + "/kit.md", kit)
+            func ids() -> [String] { rows.compactMap { $0["id"] as? String } }
+            func shown() -> String { ([context.stringValue, help.stringValue] + rows.map { "\($0)" }).joined(separator: "\n") }
+            show()
+            enterNotes()
+            try waitFor { notesFolder == nil && context.stringValue.contains("No notes folder") }
+            useNotesFolder(notes)
+            try waitFor { ids() == ["kit.md", "orchard.md", "trial.md", "old.md"] }
+            guard !shown().contains("umbrella"), context.stringValue.contains("local only"),
+                  (rows[3]["detail"] as? String)?.contains("replaced by orchard.md") == true
+            else { throw PilotError("Wrong notes list: " + shown()) }
+            field.stringValue = "syn"
+            refresh()
+            key(kVK_Tab)
+            try waitFor { notesPins == ["sync"] && ids() == ["orchard.md", "old.md"] }
+            key(kVK_DownArrow)
+            guard ids()[table.selectedRow] == "old.md" else { throw PilotError("Selection") }
+            try put(notes + "/arrived.md", "---\ntype: Note\ntitle: Arrived\ntags: [sync]\n---\nNew.\n")
+            try put(notes + "/orchard.sync-conflict-20261219-101010-ABCDEFG.md", "---\ntype: Project\ntitle: Orchard\ntags: [sync]\n---\nOther.\n")
+            // The poll picks inbound notes up; the highlight stays on old.md.
+            try waitFor(seconds: 10) { ids().contains("arrived.md") && ids()[table.selectedRow] == "old.md" }
+            try fm.removeItem(atPath: notes + "/old.md")
+            try waitFor(seconds: 10) { !ids().contains("old.md") }
+            key(kVK_Return)
+            guard help.stringValue.contains("list changed"), worker != nil else { throw PilotError("Moved guard") }
+            key(kVK_ANSI_R, .command)
+            try waitFor { notesReviewing && ids().contains("orchard.sync-conflict-20261219-101010-ABCDEFG.md") && ids().contains("trial.md") }
+            key(kVK_Escape)
+            field.stringValue = "orchard.md"
+            refresh()
+            try waitFor { !notesReviewing && ids() == ["orchard.md"] }
+            saveNote(folder: notesFolder!, title: "Send reminder", source: "orchard.md", draft: true)
+            try waitFor { !busy && help.stringValue.hasPrefix("Saved Proposals/send-reminder-") }
+            let saved = try fm.contentsOfDirectory(atPath: notes + "/Proposals")
+            guard saved.count == 1, let text = try? String(contentsOfFile: notes + "/Proposals/" + saved[0], encoding: .utf8),
+                  text.contains("status: draft"), text.contains("  - resource: \"../orchard.md\"")
+            else { throw PilotError("Proposal not written as expected") }
+            try waitFor { context.stringValue.contains("no sync peers") }
+            try fm.moveItem(atPath: notes, toPath: folder + "/away")
+            try waitFor(seconds: 10) { context.stringValue.contains("offline, showing last view") && !rows.isEmpty }
+            try fm.moveItem(atPath: folder + "/away", toPath: notes)
+            try waitFor(seconds: 10) { !context.stringValue.contains("offline") }
+            // Another folder chosen elsewhere: the panel follows, nothing stale stays.
+            let cli = Process()
+            cli.executableURL = Worker.cli
+            cli.arguments = ["okf", "use", starter]
+            cli.standardOutput = FileHandle.nullDevice
+            try cli.run()
+            cli.waitUntilExit()
+            try waitFor(seconds: 10) { notesFolder?.hasSuffix("/Starter") == true && rows.isEmpty && notesPins.isEmpty }
+            guard try String(contentsOfFile: notes + "/kit.md", encoding: .utf8) == kit else { throw PilotError("kit.md changed") }
+            key(kVK_Escape)
+            print("Notes panel passed")
         } else if CommandLine.arguments.contains("--test-reopen") {
             for cycle in 1...10 {
                 let url = URL(fileURLWithPath: folder + "/reopen-\(cycle).txt")

@@ -211,6 +211,99 @@ pub fn browse() -> Result<()> {
     crate::interactive::open_path(&path.to_string_lossy())
 }
 
+/// List what needs attention; open the chosen note.
+pub fn review() -> Result<()> {
+    let folder = selected()?.context("choose a notes folder first")?;
+    let mut notes = super::ui::Notes::default();
+    let reply = notes.handle(super::ui::Request::NotesReview {
+        folder: folder.to_string_lossy().into_owned(),
+    })?;
+    let rows: Vec<serde_json::Value> = reply["review"].as_array().cloned().unwrap_or_default();
+    ensure!(
+        !rows.is_empty(),
+        "nothing to review in {}",
+        folder.display()
+    );
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{} · {}",
+                r["name"].as_str().unwrap_or(""),
+                r["detail"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let Some(i) = picker::choose(&format!("Review · {}", folder.display()), &lines)? else {
+        return Ok(());
+    };
+    let id = rows[i]["id"]
+        .as_str()
+        .context("nothing to open")?
+        .to_owned();
+    notes.handle(super::ui::Request::NotesOpen {
+        folder: folder.to_string_lossy().into_owned(),
+        id,
+    })?;
+    Ok(())
+}
+
+/// Save a new note, or a draft proposal about an existing note.
+pub fn new_note() -> Result<()> {
+    let folder = selected()?.context("choose a notes folder first")?;
+    let Some(title) = picker::text("New note · title")? else {
+        return Ok(());
+    };
+    let view = View::open(&folder, None)?;
+    let vocabulary: Vec<String> = view
+        .tags()?
+        .into_iter()
+        .filter_map(|t| t["tag"].as_str().map(str::to_owned))
+        .collect();
+    let Some(tags) = picker::filter(&vocabulary)? else {
+        return Ok(());
+    };
+    let kinds = [
+        "Save as a note".to_owned(),
+        "Save as a draft proposal about another note".to_owned(),
+    ];
+    let Some(kind) = picker::choose("New note · how to save it", &kinds)? else {
+        return Ok(());
+    };
+    let mut source = None;
+    if kind == 1 {
+        let hits = view.find(&[], false, false, 500, super::now())?;
+        let rows: Vec<String> = hits.iter().map(describe).collect();
+        let Some(i) = picker::choose("Proposal about which note?", &rows)? else {
+            return Ok(());
+        };
+        source = Some(hits[i].concept.path.clone());
+    }
+    let reply = super::ui::Notes::default().handle(super::ui::Request::NotesAdd {
+        folder: folder.to_string_lossy().into_owned(),
+        title,
+        tags,
+        text: None,
+        source,
+        draft: kind == 1,
+    })?;
+    let message = match reply["saved"].as_str() {
+        Some("local") => format!(
+            "Saved {} · {}",
+            reply["path"].as_str().unwrap_or(""),
+            reply["delivery"].as_str().unwrap_or("")
+        ),
+        _ => format!(
+            "Not confirmed: {} · save the same note again to finish it without a copy",
+            reply["reason"]
+                .as_str()
+                .unwrap_or("the folder did not answer")
+        ),
+    };
+    picker::choose(&message, &["Done".into()])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

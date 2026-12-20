@@ -34,7 +34,7 @@ Item {
     property string detail: ""
     readonly property string message: notice ? strings.t(notice) : detail
     readonly property bool rtl: Commons.I18n.rightToLeft
-    readonly property string fieldHint: strings.t(mode === "locate" ? "link_file" : mode === "repair" ? "reviewPaths" : mode === "link" ? "link_" + linkKind : mode === "idleSeconds" ? "idleHint" : serverInput ? mode : related ? "idea" : renaming ? "newName" : mode === "merge" ? "mergeTarget" : editing ? "input" : mode === "target" ? "paste" : home ? "search" : "filter")
+    readonly property string fieldHint: notesMode ? strings.t(mode + "Hint") : strings.t(mode === "locate" ? "link_file" : mode === "repair" ? "reviewPaths" : mode === "link" ? "link_" + linkKind : mode === "idleSeconds" ? "idleHint" : serverInput ? mode : related ? "idea" : renaming ? "newName" : mode === "merge" ? "mergeTarget" : editing ? "input" : mode === "target" ? "paste" : home ? "search" : "filter")
     readonly property bool related: mode === "related"
     property bool lookedUp: false
     readonly property bool managing: mode === "projects" || mode === "manager" || mode === "merge"
@@ -46,6 +46,22 @@ Item {
     property var sourceTag: null
     property string managerQuery: ""
     property string destination: ""
+    // The notes folder. Each reply names its folder; a different one resets
+    // filters and selection, so collections never mix. Rows are kept by id.
+    readonly property bool notesMode: ["notes","notesFolder","notesReview","notesNew"].includes(mode)
+    readonly property bool notesListing: mode === "notes" || mode === "notesReview"
+    property string notesFolder: ""
+    property var notesPins: []
+    property var notesTags: []
+    property string notesSummary: ""
+    property string notesSource: ""
+    property string notesWatch: ""
+    property string notesDelivery: ""
+    property bool notesMoved: false
+    property bool notesDirect: false
+    readonly property string currentId: rows[choices.currentIndex]?.id || ""
+    readonly property var notesSuggestions: notesTags.filter(t => !notesPins.includes(t) &&
+        (!input.text || t.toLowerCase().includes(input.text.toLowerCase()))).slice(0, 8)
     readonly property bool dirty: renaming || mode === "merge" || editing && (staged.length > 0 || input.text.length > 0 || JSON.stringify(tags) !== JSON.stringify(initial))
     function notify(key, error) {
         notice = key
@@ -56,11 +72,11 @@ Item {
     function revealed() {
         if (!opened) return
         input.forceActiveFocus()
-        if (searching || editing || managing) invalidate()
+        if (searching || editing || managing || notesListing) invalidate()
     }
 
     function invalidate() {
-        if (!opened || !(home || paged || editing || managing || mode === "files" || mode === "folders")) return
+        if (!opened || !(home || paged || editing || managing || notesListing || mode === "files" || mode === "folders")) return
         refreshRequested = true
         Qt.callLater(root.drainRefresh)
     }
@@ -211,7 +227,7 @@ Item {
     property double projectVersion: -1
     property bool reloadProject: false
     readonly property bool searching: paged || home || mode === "files" || mode === "folders" || mode === "drafts"
-    readonly property bool saving: pending !== null && ["save","apply_basket","collect","choose","open_project","locate","confirm_repair","link","target","back","change_tag"].includes(pending.op)
+    readonly property bool saving: pending !== null && ["save","apply_basket","collect","choose","open_project","locate","confirm_repair","link","target","back","change_tag","notes_open","notes_add","notes_folder"].includes(pending.op)
     readonly property bool ready: opened && mode !== "" && worker.running && !saving
     readonly property var colors: Commons.Color.menu
     readonly property int gap: Style.spacing.md
@@ -235,13 +251,14 @@ Item {
         if (!p || typeof p.db !== "string" || !p.db.startsWith("/") || p.db.includes("\u0000")) return
         const kind = p.kind === "review" ? p.reviewKind : p.kind
         if (p.kind === "review" && typeof p.ticket !== "string") return
-        if (p.kind !== "browse" && !(typeof p.target === "string" &&
+        if (p.kind !== "browse" && p.kind !== "notes" && !(typeof p.target === "string" &&
             ((kind === "file" && p.target.startsWith("/")) || ["draft","url","app"].includes(kind) || (kind === "item" && p.kind === "review")))) return
         activeHelper = p.kind === "review" && reviewHelper.startsWith("/") ? reviewHelper : ""
         draftReview = kind === "draft"
         database = p.db
-        browsing = p.kind === "browse"
-        mode = browsing ? "items" : ""
+        notesDirect = p.kind === "notes"
+        browsing = p.kind === "browse" || notesDirect
+        mode = notesDirect ? "notes" : browsing ? "items" : ""
         first = browsing ? null : kind === "item" ? {op:"begin_item",id:p.target,ticket:p.ticket} : {op:"begin",kind:kind,target:p.target,ticket:p.ticket}
         opened = true
         watchdog.restart()
@@ -292,6 +309,9 @@ Item {
         picked = failedItems = projectTags = []
         focusFailure = reloadProject = false
         pins = tags = initial = rows = suggestions = nativeTags = []
+        notesPins = notesTags = []
+        notesFolder = notesSummary = notesSource = notesWatch = notesDelivery = ""
+        notesMoved = notesDirect = false
         discard = false
         input.text = ""
         worker.stdinEnabled = false
@@ -344,13 +364,23 @@ Item {
             send({op:"search",text:input.text,tags:missing ? [] : projectTags,scope:mode,offset:offset,refresh:reloadProject})
             reloadProject = false
         } else if (searching) send({op:"search",text:input.text,tags:mode === "drafts" ? [] : pins,scope:mode})
+        else if (mode === "notes") send({op:"notes",folder:notesFolder || null,text:input.text,tags:notesPins,watch:notesWatch || null})
+        else if (mode === "notesReview") send({op:"notes_review",folder:notesFolder})
+        else if (mode === "notesFolder") {
+            rows = input.text.trim() ? [{action:"notesUse", detail:input.text.trim()}] : []
+            choices.currentIndex = rows.length ? 0 : -1
+        } else if (mode === "notesNew") {
+            rows = [{action:"notesSave", detail:notesPins.length ? strings.t("notesWithTags").arg(notesPins.join(", ")) : ""}]
+            if (notesSource) rows.push({action:"notesPropose", detail:strings.t("notesAbout").arg(notesSource)})
+            choices.currentIndex = 0
+        }
         else if (inSettings) {
             settingsRows()
         } else if (mode === "basket") {
             rows = basket.map(e => ({name:e.name, detail:e.name === e.item.target ? "" : e.item.target}))
             choices.currentIndex = rows.length ? 0 : -1
         } else if (mode === "actions") {
-            const actions = ["target","drafts","files","folders","preview","manager","related","basket","settings"]
+            const actions = ["target","drafts","files","folders","preview","manager","related","basket","notes","settings"]
             if (previousId.length) actions.unshift("edit")
             const selected = rows[choices.currentIndex]
             const query = input.text.toLowerCase()
@@ -402,7 +432,7 @@ Item {
         Qt.callLater(root.drainRefresh)
         const req = pending
         pending = null
-        if (["query","search","catalogue"].includes(req.op) && sentRevision !== revision) {
+        if (["query","search","catalogue","notes","notes_review"].includes(req.op) && sentRevision !== revision) {
             refresh()
             return
         }
@@ -410,6 +440,27 @@ Item {
             if (req.op === "confirm_repair") change("locate",repairPlan.path)
             queued = ""
             notify("", r.error)
+            // An open or save for a folder that changed: show the new one.
+            if (["notes_open","notes_add"].includes(req.op)) {
+                notesFolder = ""
+                if (mode !== "notes") change("notes")
+                else invalidate()
+            }
+            return
+        }
+        if (r.notes) { receiveNotes(req, r); return }
+        if (req.op === "notes_review") {
+            if (r.folder !== notesFolder) { change("notes"); return }
+            keepRows(r.review)
+            return
+        }
+        if (r.added) {
+            notesWatch = r.saved === "local" ? r.path : ""
+            notesDelivery = r.delivery || ""
+            notesSource = ""
+            change("notes")
+            if (r.saved === "local") notify("", strings.t("notesSaved").arg(r.path).arg(r.delivery || ""))
+            else notify("", strings.t("notesUnknown").arg(r.reason || ""))
             return
         }
         if (req.op === "collect") {
@@ -542,6 +593,51 @@ Item {
         } else change("edit")
     }
 
+    // Replace rows, keeping the highlighted note by id. If it vanished, the
+    // next Enter only warns, so an update never opens a different note.
+    function keepRows(next) {
+        const keep = rows[choices.currentIndex]?.id || ""
+        rows = next
+        const i = keep ? rows.findIndex(row => row.id === keep) : -1
+        if (keep && i < 0) notesMoved = true
+        choices.currentIndex = rows.length ? Math.max(i,0) : -1
+    }
+
+    function receiveNotes(req, r) {
+        const switched = r.changed || (notesFolder !== "" && r.folder !== notesFolder)
+        if (switched) {
+            notesPins = []
+            notesWatch = notesDelivery = notesSource = ""
+            rows = []
+            notify("", strings.t("notesSwitched").arg(r.folder || ""))
+        }
+        notesFolder = r.folder || ""
+        notesTags = r.tags || []
+        notesSummary = r.summary || ""
+        if (r.delivery && r.delivery.id === notesWatch) notesDelivery = r.delivery.text
+        if (!notesFolder) {
+            if (mode !== "notesFolder") change("notesFolder")
+            return
+        }
+        if (req.op === "notes_folder") {
+            notify("")
+            change("notes")
+            return
+        }
+        if (mode !== "notes") return
+        keepRows(r.rows)
+        const key = queued
+        queued = ""
+        if (key === "back") back()
+        else if (key) run(key)
+    }
+
+    function pinNote(value) {
+        if (!value || saving) return
+        notesPins = notesPins.includes(value) ? notesPins.filter(t => t !== value) : notesPins.concat([value])
+        change("notes")
+    }
+
     function pin(value) {
         if (!home || !value || saving) return
         pins = pins.includes(value) ? pins.filter(t => t !== value) : pins.concat([value])
@@ -604,6 +700,7 @@ Item {
             }
             return
         }
+        if (notesMode) { runNotes(key, row); return }
         if (key === "basket" && home) { remember(); change("basket"); return }
         if (inSettings) { applySetting(row?.action); return }
         if (mode === "locate") {
@@ -719,6 +816,38 @@ Item {
         }
     }
 
+    function runNotes(key, row) {
+        if (key === "notesFolder") { change("notesFolder", notesFolder); input.selectAll(); return }
+        if (!notesFolder && mode !== "notesFolder") { change("notesFolder"); return }
+        if (key === "notesReview") { change("notesReview"); return }
+        if (key === "notesNew") {
+            notesSource = mode === "notes" ? row?.id || "" : ""
+            change("notesNew")
+            return
+        }
+        if (mode === "notes" && key === "pin") { pinNote(notesSuggestions[0]); return }
+        if (mode === "notesFolder") {
+            if (input.text.trim()) send({op:"notes_folder",path:input.text.trim()})
+            else notify("", strings.t("notesFolderHint"))
+            return
+        }
+        if (mode === "notesNew") {
+            const title = input.text.trim()
+            if (!title) { notify("", strings.t("notesNewHint")); return }
+            const propose = row?.action === "notesPropose"
+            send({op:"notes_add",folder:notesFolder,title:title,tags:notesPins,
+                source:propose ? notesSource : null,draft:propose})
+            return
+        }
+        if (!row?.id) return
+        if (notesMoved) {
+            notesMoved = false
+            notify("", strings.t("notesMoved"))
+            return
+        }
+        send({op:"notes_open",folder:notesFolder,id:row.id})
+    }
+
     function leave() {
         if (saving) return
         if (batch) { tags = initial = []; change("basket"); return }
@@ -764,7 +893,15 @@ Item {
             sourceTag = null
             return
         }
+        if (mode === "notesNew" || mode === "notesReview" || (mode === "notesFolder" && notesFolder)) { change("notes"); return }
+        if (mode === "notesFolder") { notesDirect ? close() : change("actions"); return }
         if (input.text) { input.text = ""; return }
+        if (mode === "notes") {
+            if (notesPins.length) pinNote(notesPins[notesPins.length-1])
+            else if (notesDirect) close()
+            else change("actions")
+            return
+        }
         if (editing) {
             if (dirty) discard = true
             else leave()
@@ -961,6 +1098,15 @@ Item {
         notify("failed")
     }
 
+    // Follow inbound changes while a notes list is on screen. Polls only when
+    // idle; Heddly rereads changed files only.
+    Timer {
+        interval: 3000
+        repeat: true
+        running: root.opened && root.notesListing && root.notesFolder !== ""
+        onTriggered: root.invalidate()
+    }
+
     // Never trap keyboard focus behind a stalled opener or disconnected worker.
     Timer {
         id: watchdog
@@ -993,12 +1139,12 @@ Item {
 
     // Escape clears typed filters before leaving some screens. Home also
     // removes one pin at a time, while the Close button always dismisses.
-    readonly property bool escapeClears: !!input.text && !reviewing && !inSettings && !paged
+    readonly property bool escapeClears: !!input.text && !reviewing && !inSettings && !paged && (!notesMode || mode === "notes")
         && !repairing && !related && !renaming && !["link","merge","projects"].includes(mode)
     readonly property bool escapeUnpins: home && !input.text && pins.length > 0
     readonly property string primaryKey: editing && input.text.trim() ? ""
         : preview || (editing && !reviewing) ? "Ctrl+Enter" : "Enter"
-    readonly property string keyGuide: strings.t(
+    readonly property string keyGuide: strings.t(notesMode ? mode + "Keys" :
         home ? (escapeClears ? "searchKeys" : escapeUnpins ? "pinnedKeys" : "choose")
         : mode === "repair" ? "dialogKeys" : preview ? "projectKeys" : missing ? "missingKeys" : mode === "basket" ? "basketHelp"
         : mode === "drafts" ? "draftKeys" : batch ? "batchKeys"
@@ -1218,7 +1364,8 @@ Item {
                     orientation: ListView.Horizontal
                     spacing: root.gap
                     clip: true
-                    model: root.editing ? root.tags : root.home ? root.pins.concat(root.suggestions) : []
+                    model: root.editing ? root.tags : root.home ? root.pins.concat(root.suggestions)
+                        : root.mode === "notes" || root.mode === "notesNew" ? root.notesPins.concat(root.mode === "notes" ? root.notesSuggestions : []) : []
                     onCountChanged: Qt.callLater(function() {
                         if (root.editing) chips.positionViewAtEnd()
                         else if (root.pins.length < chips.count) chips.positionViewAtIndex(root.pins.length,ListView.Contain)
@@ -1227,12 +1374,13 @@ Item {
                         required property string modelData
                         required property int index
                         width: Math.min(implicitWidth, chips.width)
-                        primary: root.editing || index < root.pins.length
+                        primary: root.editing || index < (root.notesMode ? root.notesPins.length : root.pins.length)
                         readonly property int usage: root.counts[index - root.pins.length] || 0
                         caption: primary ? strings.t("removeTag").arg(modelData)
+                            : root.notesMode ? strings.t("tagChip").arg(modelData)
                             : strings.t("tagCount").arg(Commons.I18n.formatNumber(usage)).arg(modelData)
                         enabled: !root.discard && !root.saving
-                        onClicked: root.editing ? root.removeTag(modelData) : root.pin(modelData)
+                        onClicked: root.editing ? root.removeTag(modelData) : root.notesMode ? root.pinNote(modelData) : root.pin(modelData)
                     }
                 }
                 RowLayout {
@@ -1250,6 +1398,16 @@ Item {
                         color: root.colors.selectedText
                         text: root.suggestions.length ? strings.t("pin").arg(root.suggestions[0]) : ""
                     }
+                }
+                LabelText {
+                    Layout.fillWidth: true
+                    visible: root.notesMode && (root.notesSummary !== "" || root.notesDelivery !== "")
+                    font.pixelSize: Style.font.caption
+                    opacity: 0.8
+                    wrapMode: Text.WrapAnywhere
+                    elide: Text.ElideNone
+                    maximumLineCount: 3
+                    text: root.notesSummary + (root.notesDelivery ? "\n" + strings.t("notesLast").arg(root.notesWatch).arg(root.notesDelivery) : "")
                 }
                 RowLayout {
                     visible: (root.managing || root.paged) && root.totalTags > 50
@@ -1374,6 +1532,7 @@ Item {
                             onPositionChanged: if (!root.pending && root.mode !== "repair") choices.currentIndex = row.index
                             onClicked: {
                                 choices.currentIndex = row.index
+                                root.notesMoved = false
                                 root.run("enter")
                             }
                         }
@@ -1443,11 +1602,33 @@ Item {
                         onClicked: root.run("merge")
                     }
                     Pill {
+                        visible: root.mode === "notes"
+                        enabled: root.ready
+                        caption: strings.t("notesNew")
+                        shortcut: "Ctrl+N"
+                        onClicked: root.run("notesNew")
+                    }
+                    Pill {
+                        visible: root.mode === "notes"
+                        enabled: root.ready
+                        caption: strings.t("notesReview")
+                        shortcut: "Ctrl+R"
+                        onClicked: root.run("notesReview")
+                    }
+                    Pill {
+                        visible: root.mode === "notes"
+                        enabled: root.ready
+                        caption: strings.t("notesFolder")
+                        shortcut: "Ctrl+O"
+                        onClicked: root.run("notesFolder")
+                    }
+                    Pill {
                         primary: true
                         enabled: root.ready && (root.preview ? !root.pending && root.picked.length > 0 : root.related ? !semantic.busy && !!input.text.trim() : root.renaming || root.editing || choices.currentIndex >= 0)
                         shortcut: root.primaryKey
                         caption: root.repairing ? strings.t(root.rows[choices.currentIndex]?.action || "review")
                             : root.missing && root.rows[choices.currentIndex]?.kind === "file" && !root.rows[choices.currentIndex]?.unbound ? strings.t("locate")
+                            : root.notesMode ? strings.t(root.mode === "notesNew" ? "save" : root.mode === "notesFolder" ? "selectButton" : "open")
                             : root.home && root.rows[choices.currentIndex]?.unbound ? strings.t("link") : root.mode === "basket" ? strings.t("tagBasket") : root.preview ? strings.t("openPicked").arg(Commons.I18n.formatNumber(root.picked.length)) : strings.t(root.related ? (root.rows.length ? "applyFilter" : "findRelated") : root.renaming || root.mode === "merge" ? "review" : root.mode === "manager" ? "view" : root.home ? (root.rows[choices.currentIndex]?.action ? "tag" : "open")
                             : root.editing ? (root.saving ? "saving" : "save") : root.mode==="files" || root.mode==="folders" ? "copy" : "selectButton")
                         onClicked: root.run(root.editing || root.preview ? "edit" : "enter")
@@ -1551,6 +1732,11 @@ Item {
         else if (mode === "basket" && event.key === Qt.Key_Delete && event.modifiers === Qt.NoModifier) {
             if (!event.isAutoRepeat) run("remove")
         }
+        else if (ctrl && event.key === Qt.Key_N && notesListing && !event.isAutoRepeat) run("notesNew")
+        else if (ctrl && event.key === Qt.Key_R && mode === "notes" && !event.isAutoRepeat) run("notesReview")
+        else if (ctrl && event.key === Qt.Key_O && notesListing && !event.isAutoRepeat) run("notesFolder")
+        else if (event.key === Qt.Key_Tab && mode === "notes") run("pin")
+        else if (event.key === Qt.Key_Backspace && !input.text && notesPins.length && mode === "notes") pinNote(notesPins[notesPins.length-1])
         else if (ctrl && event.key === Qt.Key_R && mode === "manager") run("rename")
         else if (ctrl && event.key === Qt.Key_M && mode === "manager") run("merge")
         else if (ctrl && event.key === Qt.Key_U && mode === "manager") toggleUnused()
@@ -1566,8 +1752,8 @@ Item {
         else if (ctrl && event.key === Qt.Key_J && home) run("related")
         else if (ctrl && event.key === Qt.Key_K && home) run("actions")
         else if (event.key === Qt.Key_Tab && home) run("pin")
-        else if (event.key === Qt.Key_Up) choices.decrementCurrentIndex()
-        else if (event.key === Qt.Key_Down) choices.incrementCurrentIndex()
+        else if (event.key === Qt.Key_Up) { notesMoved = false; choices.decrementCurrentIndex() }
+        else if (event.key === Qt.Key_Down) { notesMoved = false; choices.incrementCurrentIndex() }
         else if (event.key === Qt.Key_PageUp) choices.currentIndex = Math.max(0,choices.currentIndex-5)
         else if (event.key === Qt.Key_PageDown) choices.currentIndex = Math.min(choices.count-1,choices.currentIndex+5)
         else if (enter) run(ctrl ? "edit" : "enter")
