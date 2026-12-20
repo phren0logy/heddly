@@ -10,7 +10,7 @@
 //! - Tags, front matter and note text grant nothing. They are only shown.
 //! - A missing or unreachable folder is offline. The view keeps its last
 //!   contents and never forgets notes it could not see.
-use crate::store::{label, lookup};
+use crate::store::label;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -507,7 +507,8 @@ fn scalar(value: &Yaml) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// Split a file into front matter and the rest (OKF 4). `None` means the file
+/// Split a file into front matter and the rest (OKF 4). Used only for the
+/// folder's index.md, which the shared reader leaves to the host. `None` means the file
 /// has no front matter. An opening line without a closing one is an error.
 fn front_matter(text: &str) -> Result<Option<&str>, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -527,60 +528,39 @@ fn front_matter(text: &str) -> Result<Option<&str>, String> {
     Err("front matter has no closing line (still uploading?)".into())
 }
 
+/// Read one note's front matter with the shared OKF reader. Review facts
+/// (overdue, replacements, conflicts) are worked out later, when the view is
+/// read, so nothing time-dependent is cached.
 fn parse(path: &str, text: &str) -> Parsed {
-    let yaml = match front_matter(text) {
-        Ok(Some(yaml)) => yaml,
+    let meta = match okf_index::parse(path, text.as_bytes(), 0) {
+        Ok(Some(meta)) => meta,
         Ok(None) => return Parsed::Plain,
-        Err(e) => return Parsed::Problem(e),
+        Err(e) => return Parsed::Problem(e.to_string()),
     };
-    let docs = match YamlLoader::load_from_str(yaml) {
-        Ok(docs) => docs,
-        Err(e) => return Parsed::Problem(format!("front matter is not valid YAML: {e}")),
-    };
-    let map = match docs.into_iter().next() {
-        None | Some(Yaml::Null) => return Parsed::Plain,
-        Some(Yaml::Hash(map)) => map,
-        Some(_) => return Parsed::Problem("front matter is not a mapping".into()),
-    };
-    let get = |key: &str| map.get(&Yaml::String(key.into())).and_then(scalar);
-    let Some(kind) = get("type") else {
-        return Parsed::Plain;
-    };
-    let mut tags = Vec::new();
-    let mut seen = HashSet::new();
-    let raw = match map.get(&Yaml::String("tags".into())) {
-        Some(Yaml::Array(items)) => items.iter().filter_map(scalar).collect(),
-        // A scalar is one tag. Never split it at commas (OKF 11.2).
-        Some(value) => scalar(value).into_iter().collect(),
-        None => vec![],
-    };
-    for tag in raw {
-        if seen.insert(lookup(&tag)) {
-            tags.push(tag);
-        }
-    }
     let stem = path.rsplit('/').next().unwrap_or(path);
     Parsed::Concept(Concept {
         path: path.into(),
-        kind,
-        title: get("title").unwrap_or_else(|| stem.trim_end_matches(".md").into()),
-        description: get("description"),
-        resource: get("resource"),
-        status: get("status"),
-        stale_after: get("stale_after"),
-        superseded_by: get("superseded_by"),
-        tags,
+        kind: meta.kind,
+        title: meta
+            .title
+            .unwrap_or_else(|| stem.trim_end_matches(".md").into()),
+        description: meta.description,
+        resource: meta.resource,
+        status: meta.explicit_status.then_some(meta.status),
+        stale_after: meta.stale_after,
+        superseded_by: meta.superseded_by,
+        tags: meta.tags,
         problem: None,
     })
 }
 
-/// Does a note tag match a search tag? `work` also finds `work/clients`.
-fn matches(tag: &str, query: &str, exact: bool) -> bool {
-    tag == query
-        || (!exact
-            && tag
-                .strip_prefix(query)
-                .is_some_and(|rest| rest.starts_with('/')))
+/// The shared tag index over these notes, keyed by path.
+fn index<'a>(entries: impl IntoIterator<Item = &'a Concept>) -> okf_index::Index {
+    let mut index = okf_index::Index::default();
+    for c in entries {
+        index.insert(&c.path, &c.title, &c.tags);
+    }
+    index
 }
 
 fn stamp(meta: &fs::Metadata) -> (i64, i64) {
@@ -982,26 +962,23 @@ impl View {
         limit: usize,
         now: i64,
     ) -> Result<Vec<Entry>> {
-        let queries: Vec<String> = tags
-            .iter()
-            .map(|t| label(t).map(|t| lookup(&t)))
-            .collect::<Result<_>>()?;
+        let queries: Vec<String> = tags.iter().map(|t| label(t)).collect::<Result<_>>()?;
         let rank = |e: &Entry| match e.lifecycle.as_str() {
             "stable" => 0,
             "draft" => 1,
             "deprecated" => 3,
             _ => 2,
         };
-        let mut hits: Vec<Entry> = self
-            .entries(now)?
+        let entries = self.entries(now)?;
+        let found: HashSet<String> = index(entries.iter().map(|e| &e.concept))
+            .search_names("", &queries, exact)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut hits: Vec<Entry> = entries
             .into_iter()
             .filter(|e| !current || e.current())
-            .filter(|e| {
-                let keys: Vec<String> = e.concept.tags.iter().map(|t| lookup(t)).collect();
-                queries
-                    .iter()
-                    .all(|q| keys.iter().any(|k| matches(k, q, exact)))
-            })
+            .filter(|e| found.contains(&e.concept.path))
             .collect();
         hits.sort_by(|a, b| {
             rank(a)
@@ -1065,14 +1042,10 @@ impl View {
     }
 
     pub fn tags(&self) -> Result<Vec<serde_json::Value>> {
-        let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
-        for concept in self.concepts()? {
-            for tag in concept.tags {
-                counts.entry(lookup(&tag)).or_insert((tag, 0)).1 += 1;
-            }
-        }
-        Ok(counts
-            .into_values()
+        let concepts = self.concepts()?;
+        Ok(index(&concepts)
+            .tags()
+            .into_iter()
             .map(|(tag, count)| json!({"tag": tag, "count": count}))
             .collect())
     }
@@ -1252,7 +1225,7 @@ impl NewNote {
         let mut seen = HashSet::new();
         for tag in tags {
             let tag = label(tag)?;
-            if seen.insert(lookup(&tag)) {
+            if seen.insert(okf_index::fold(&tag)) {
                 clean.push(tag);
             }
         }
