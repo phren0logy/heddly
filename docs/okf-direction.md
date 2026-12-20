@@ -1,6 +1,6 @@
 # Heddly on Open Knowledge Format
 
-**Status: direction agreed, December 19, 2026. Nothing is built yet.** This replaces Heddly's own database and sync engine with ordinary files. It also supersedes most of the [email and calendar proposal](email-calendar-plan.md). Earlier storage and sync research stays in `docs/` as history.
+**Status: direction agreed, December 19, 2026. Nothing is built yet.** This replaces Heddly's own database and sync engine with ordinary files, copied between devices by [Syncthing](https://syncthing.net/). It also supersedes most of the [email and calendar proposal](email-calendar-plan.md). Earlier storage and sync research stays in `docs/` as history.
 
 ## Why change
 
@@ -8,11 +8,13 @@ Tags should outlive any one app. Today they live in Heddly's database and travel
 
 [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) (OKF) is an open format for knowledge stored as a folder of Markdown files. Each file starts with a short YAML header. OKF calls that header *frontmatter*. A file is an OKF document if its header has a `type`. It may also have `title`, `description`, `tags` (a list of strings) and `resource` (a link to the thing it describes). A document's ID is its path in the folder.
 
-The broader decision is recorded in `docs/okf-interchange.md` in the tailnet-sync repository, which is not yet published. In short:
+The broader approach is described in the portable-context-and-interchange repository's `FOLDERS.md`:
 
-- **The source of truth is files** in one OKF folder on Strix, the always-on Linux machine.
-- **Other devices reach the folder** through [Taildrive](https://tailscale.com/kb/1369/taildrive), Tailscale's file sharing.
-- **Any app or agent can read and write tags** without Heddly.
+- **The folder is the source of truth.** Every device keeps a full local copy and works on it directly, including offline.
+- **Syncthing copies the folder between devices.** It sends changes directly between your devices, encrypted. It can be limited to Tailscale addresses. Strix, the always-on Linux machine, is one more copy. It keeps changes flowing while laptops sleep, but it is not a server.
+- **Any app or agent can read and write tags** with ordinary file access, without Heddly.
+
+Heddly does not install, configure or control Syncthing. One tool replicates the folder. Heddly only reads and writes files.
 
 ## What Heddly is now
 
@@ -24,28 +26,26 @@ Heddly is the tagging app for an OKF folder. OKF makes tags portable. Heddly mak
 | Cards for files, web pages, email and events | These cannot hold tags themselves. |
 | File link repair | OKF stores a link and never checks it. |
 | Tag renames and merges, spelling suggestions, the local model | OKF has no tag vocabulary. |
-| Safe writes and an offline queue | Several apps and devices write the same files. |
+| Safe writes and automatic merging of conflicting edits | Several apps and devices write the same files. |
 | `summon`, the JSON API and the agent skill | Apps and agents still need one way to open the picker. |
 
 | Heddly drops | Replaced by |
 | --- | --- |
-| Automerge, tag history and the sync engine | Files on Strix, reached through Taildrive |
-| Heddly's own sync through the `tailnet-sync` crate | Taildrive |
+| Automerge, tag history and the sync engine | Files copied by Syncthing |
+| The `tailnet-sync` crate | Syncthing |
 | Item IDs | The card's path |
 | SQLite as the source of truth | SQLite as a search index that can be deleted and rebuilt |
 | Library format versions and sync upgrades | OKF's own `okf_version` |
 
 ## Folder layout
 
-Everything lives in one OKF folder on Strix, shared through Taildrive. Use a dedicated share for this folder, not a broad one. Every device that can open the share can read and change every card.
-
-Markdown documents anywhere in the folder are tagged in place. They need no card.
+Everything lives in one OKF folder, copied to every device. Markdown documents anywhere in the folder are tagged in place. They need no card.
 
 Cards for everything else live under `cards/`, one file each. **Default, to confirm in the pilot:**
 
 | Thing | Card path | `type` | `resource` |
 | --- | --- | --- | --- |
-| A file in the share | `cards/files/NAME-HASH.md` | `File` | Path relative to the folder root |
+| A file in the folder | `cards/files/NAME-HASH.md` | `File` | Path relative to the folder root |
 | A file on one device | `cards/files/NAME-HASH.md` | `File` | `file://DEVICE/absolute/path` |
 | A web page | `cards/web/SLUG-HASH.md` | `WebPage` | The full URL |
 | An email | `cards/mail/PROVIDER/ACCOUNT/ID.md` | `Email` | The provider's link |
@@ -53,7 +53,7 @@ Cards for everything else live under `cards/`, one file each. **Default, to conf
 
 `HASH` is a short hash of the `resource`, so two different files with the same name get different cards. An email or event card's path comes from the provider's ID, so tagging the same item twice finds the existing card.
 
-A `file://DEVICE/...` link names the device that holds the file. Other devices show the card and its tags but cannot open the file. That matches Heddly's current behavior. Move a file into the share to make it reachable everywhere.
+A file inside the folder is copied to every device, so its card works everywhere. A `file://DEVICE/...` link names the one device that holds the file. Other devices show the card and its tags but cannot open the file, as Heddly does today. Move a file into the folder to make it available everywhere. Large files are copied to every device too. Keep them out of the folder, or exclude them with Syncthing's ignore patterns, unless you want them everywhere.
 
 Cards use only standard OKF fields at first: `type`, `title`, `description`, `tags` and `resource`. Information that only matters on one device stays in that device's index, never in the card. Examples are a file's device and inode numbers and its content fingerprint. Add a field to the card only when a real workflow needs it on every device.
 
@@ -70,27 +70,41 @@ resource: projects/kitchen/quote.pdf
 ---
 ```
 
-## Writing and offline changes
+Heddly's index, settings and caches stay outside the folder, so Syncthing never copies them.
 
-Several writers share these files: Heddly on each device, Dashtext, agents and you in a text editor. Heddly never overwrites a change it has not seen.
+## Writing
 
-1. **Each change is an operation**, such as "add `quotes` to this card" or "remove `draft`". Heddly does not save a whole copy of the file.
-2. **Heddly writes only if the file is unchanged.** It reads the card, applies the operation and writes it back only if the file is still what it read. Otherwise it reads again and retries. Over Taildrive's WebDAV access, this uses a conditional write (HTTP `If-Match`). Other parts of the file, including fields and text Heddly does not understand, are kept exactly as they were.
-3. **Offline, operations wait in a queue on the device.** On reconnect, Heddly applies them in order using step 2.
-4. **Merging is automatic.** Adding and removing tags gives the same result whatever order devices reconnect in, so most changes need no attention.
-5. **Heddly asks you only when**:
-   - a queued change targets a card that was deleted or moved, or
-   - two devices disagree about the same tag on the same card, one adding it and one removing it.
+Several writers share these files: Heddly, Dashtext, agents and you in a text editor.
 
-   Both should be rare for one person. Until you decide, the change stays queued. Nothing is lost.
+1. **Heddly changes only what it means to change.** To add a tag, it rewrites the `tags` list and keeps every other byte of the file as it was. That includes fields and text Heddly does not understand.
+2. **Heddly writes only if the file is unchanged since it read it.** It writes a temporary file and renames it into place, so other apps never see a half-written file. This protects against another app on the same device. It cannot detect an edit made on another device that has not arrived yet. Syncthing handles that case, as described next.
+3. **Offline needs nothing special.** Heddly writes the local copy. Syncthing delivers it when devices reconnect.
 
-Offline, search uses the device's last index, and new cards wait in the queue like any other change.
+## Conflicting edits
+
+If two devices change the same file before Syncthing has copied either change, Syncthing keeps one version at the original path. It saves the other beside it as `NAME.sync-conflict-DATE-TIME-DEVICE.md`. Syncthing [does not merge files](https://docs.syncthing.net/users/syncing.html#conflicting-changes). Heddly does, for OKF documents.
+
+**Heddly merges automatically when the two versions changed different things.** It compares both versions with the last version it indexed before the conflict, called the *base*:
+
+- **Tags are merged one by one.** A tag added on either side is added. A tag removed on one side and untouched on the other is removed. If one side added a tag and the other removed it, the tag is kept. Removing it again is easy. A lost tag is invisible.
+- **Each other header field** takes whichever side changed it.
+- **The body** takes whichever side changed it.
+
+Heddly writes the merged file to the original path and deletes the conflict copy.
+
+**Heddly asks you only when both sides changed the same thing**, such as the same title or the body. It keeps both versions and shows them in a review list. Nothing is lost while it waits.
+
+**Only Strix merges, by default.** If several devices merged the same conflict at once, their merged files could conflict again. Strix is always on, so it sees conflicts first and resolves them within seconds. Other devices show a pending conflict until Strix's result arrives. If Strix is away for long, run `heddly resolve` on any one device.
+
+If Strix never indexed the base, for example for a card created offline on two devices at once, Heddly combines both versions' tags. It asks about any other field that differs.
+
+A rename such as `kitchen` → `home/kitchen` rewrites many files on one device. If another device edited one of those files offline, Syncthing reports a conflict for that file, and Heddly merges it as above.
 
 ## Search index
 
-Each device keeps a SQLite index of the folder: paths, types, titles, tags and resources. Deleting the index loses nothing. Heddly rebuilds it from the files.
+Each device indexes its own local copy into SQLite: paths, types, titles, tags and resources. Deleting the index loses nothing. Heddly rebuilds it from the files.
 
-**Open question: where should the index live?** Each device indexing the folder over Taildrive needs no server. However, Taildrive was slow on the Mac in the pilot, and it does not notify devices about changes. Heddly would have to re-list the folder to notice edits. A few thousand cards are probably fine. At 100,000 cards it is likely too slow. The alternative is for Strix to keep the index and answer searches, which adds a small server. Measure before choosing. See experiment 1.
+The index stays current by watching the folder for changes with the operating system's file notifications. On Strix, reading 100,000 synthetic cards from disk into an index took 0.86 seconds with the files already in memory. Local indexing is not a bottleneck at the sizes expected here. Measure a cold start on the Mac and Windows during the pilot.
 
 ## Tag renames and merges
 
@@ -102,7 +116,7 @@ Heddly's current aliases, which keep old tag names searchable, have no OKF equiv
 
 An email or event is a card. Its title is the subject or event title, and its `resource` is the provider's own link. An agent with a mail or calendar connector creates the card and opens Heddly's picker for review, as in the [earlier proposal](email-calendar-plan.md#4-capture-through-an-ai-agent). The earlier proposal's sections on identity encoding, sync protocol and database upgrades no longer apply.
 
-**Privacy.** Subjects and event titles now sit in plain files that every device with access to the share can read. They are no longer only in a local database. The share's permissions are the only protection. Give the picker an option to replace the title before saving.
+**Privacy.** Subjects and event titles now sit in plain files on every device that has the folder. Syncthing encrypts them in transit but not on disk, so use full-disk encryption. Give the picker an option to replace the title before saving.
 
 ## The existing code
 
@@ -113,16 +127,16 @@ An email or event is a card. Its title is the subject or event title, and its `r
 | File identity and repair | Keep, with local-only identity data. |
 | `store/` (Automerge), `sync/`, replication, `tailnet-sync` dependency | Remove after the pilot. |
 | JSON API | Move to version 3. Kinds and IDs change meaning. |
-| Current libraries | Export once to cards, then retire. |
+| Current libraries | Retire. They hold nothing worth migrating. |
 
 ## First experiments
 
-Use synthetic data in a disposable share on Strix.
+Use synthetic data in a disposable folder, copied by Syncthing between Strix, the Mac and the XPS laptop over Tailscale.
 
-1. **Index at scale.** Generate 1,000, 10,000 and 100,000 cards on Strix. From the Mac and the Linux desktop, measure a full index build and a check for changes over Taildrive. **Decides:** whether each device indexes or Strix answers searches.
-2. **Round trip.** Tag a shared file, a local file and a web page from Super+Y. Find them from a second device. Have an agent without Heddly find them by reading the folder. Delete the index, rebuild it and get the same results.
-3. **Offline merge.** Take two devices offline. Tag the same card on both while Dashtext edits its body on Strix. Reconnect in both orders. The tags must merge, the body edit must survive, and only the add-versus-remove case may ask you.
-4. **Rename.** Rename a tag used by 1,000 cards. Interrupt the rename, resume it and confirm every card ends correct.
+1. **Automatic conflict merging.** Take the Mac and XPS offline. On the same cards, make every pair of changes: tags added on both sides, added on one and removed on the other, a tag change plus a body edit, two different body edits, and a delete on one side with an edit on the other. Reconnect in both orders. Strix must merge everything except the two body edits, without creating new conflicts. Also check what Syncthing does with a delete against an edit.
+2. **Round trip.** Tag a file in the folder, a local file and a web page from Super+Y. Find them from a second device. Have an agent without Heddly find them by reading the folder. Delete the index, rebuild it and get the same results.
+3. **Rename during an offline edit.** Rename a tag used by 1,000 cards on one device while another device edits 10 of them offline. Every card must end up correct after Strix merges.
+4. **Cold index on the Mac and Windows.** Index 100,000 synthetic cards and measure how fast a file change shows up in search.
 5. **Email card.** Use the Gmail connector to create one email card through the picker.
 
-If experiments 1–3 pass, build the new storage layer behind the existing pickers. Then export current libraries and remove the old engine.
+If experiments 1–3 pass, build the new storage layer behind the existing pickers. Then remove the old engine.

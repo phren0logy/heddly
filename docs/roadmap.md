@@ -1,6 +1,6 @@
 # Heddly roadmap
 
-**New direction, December 19, 2026.** Heddly is moving from its own database and sync engine to [ordinary OKF files on Strix](okf-direction.md). Run that plan's first experiments before further work on sync or storage below. The pickers, search and agent work carry over.
+**New direction, December 19, 2026.** Heddly is moving from its own database and sync engine to [ordinary OKF files copied between devices by Syncthing](okf-direction.md). Run that plan's first experiments before further work on sync or storage below. The pickers, search and agent work carry over.
 
 ## 0.11 priorities, in order
 
