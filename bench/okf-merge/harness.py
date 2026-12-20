@@ -17,6 +17,24 @@ def api(node, method, path, body=None):
         data = r.read()
         return json.loads(data) if data else None
 
+def harden(home, listen):
+    """Lock the network options in config.xml before Syncthing first starts."""
+    import xml.etree.ElementTree as ET
+    path = os.path.join(home, "config.xml"); tree = ET.parse(path); opts = tree.getroot().find("options")
+    for e in opts.findall("listenAddress"): opts.remove(e)
+    la = ET.SubElement(opts, "listenAddress"); la.text = listen
+    for k, v in {"globalAnnounceEnabled": "false", "localAnnounceEnabled": "false", "relaysEnabled": "false",
+                 "natEnabled": "false", "urAccepted": "-1", "autoUpgradeIntervalH": "0", "crashReportingEnabled": "false",
+                 "startBrowser": "false"}.items():
+        e = opts.find(k)
+        if e is None: e = ET.SubElement(opts, k)
+        e.text = v
+    tree.write(path)
+    o = ET.parse(path).getroot().find("options")
+    assert [e.text for e in o.findall("listenAddress")] == [listen] and o.find("relaysEnabled").text == "false" \
+        and o.find("globalAnnounceEnabled").text == "false" and o.find("localAnnounceEnabled").text == "false" \
+        and o.find("natEnabled").text == "false", "config not hardened"
+
 def folder(node): return os.path.join(WORK, node, "folder")
 
 def start():
@@ -25,6 +43,7 @@ def start():
         home = os.path.join(WORK, n, "home"); os.makedirs(folder(n), exist_ok=True)
         subprocess.run([BIN, "generate", f"--home={home}", "--no-port-probing"], check=True, capture_output=True)
         ids[n] = subprocess.run([BIN, "device-id", f"--home={home}"], check=True, capture_output=True, text=True).stdout.strip()
+        harden(home, f"tcp://127.0.0.1:{28411 + i}")
         procs[n] = subprocess.Popen([BIN, "serve", f"--home={home}", "--no-browser", "--no-restart",
                                      f"--gui-address=http://127.0.0.1:{28401 + i}", f"--gui-apikey={KEY}",
                                      f"--log-file={home}/log.txt"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

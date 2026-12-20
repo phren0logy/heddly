@@ -215,13 +215,30 @@ After each merge, all three copies settled to identical files with no new confli
 
 - **Tag order follows the newer version.** Syncthing keeps the newer file at the original path, so the merged list starts with that side's tags. Tag order has no meaning, so this is acceptable.
 - **One conflict can leave two identical copies.** In one run, the two body edits left two conflict copies with the same content. Heddly must delete a conflict copy identical to the original or to another copy, and show only distinct versions for review.
-- **An edit beats a delete.** If one device deletes a card while another edits it, the card comes back. Deleting a card is therefore not final until every device has seen it. Tell users.
-**Limit of phase A: the prototype was given the true common ancestor.** It saved one snapshot before the offline edits and compared against that. A real merger only has what it indexed, which may already include one side's change. The rules above were revised for that after review. One consequence: the "removal stuck" result above would now restore the removed tag. Update the prototype to the revised rules before phase B.
+- **An edit beats a delete.** If one device deletes a card while another edits it, the card comes back. Deleting a card is therefore not final until every device has seen it. Tell users. Phase B showed this happens only in one order; see below.
 
-**Not yet tested: phase B.** Repeat with real machines: Strix, the Mac and the XPS over Tailscale, with a laptop that is actually offline or asleep. Keep this separate from any other Syncthing setup. Phase B also covers:
+**Limit of phase A: the prototype was given the true common ancestor.** It saved one snapshot before the offline edits and compared against that. A real merger only has what it indexed, which may already include one side's change. The rules above were revised for that after review. One consequence: the "removal stuck" result above would now restore the removed tag. Phase B used a prototype updated to the revised rules.
 
-- the interleaving above: one device's change reaches Strix before the other device's offline change;
-- deleting and rebuilding Strix's cache and history between edits;
-- three devices editing the same card at once;
-- a new edit arriving while Strix is cleaning up a merge;
-- macOS file notifications, case-insensitive file names on the Mac and real network delays.
+**Phase B passed, December 19, 2026, with two findings.** Real machines took part: Strix (Linux), the Mac (macOS, Apple silicon) and the XPS (Linux), using Syncthing 2.2.0 over Tailscale. Each machine ran a throwaway Syncthing instance with a new identity and its own config, separate from any other Syncthing setup. Each instance was locked to its Tailscale or loopback address before its first start, with discovery, relays and NAT off. The [updated merger](../bench/okf-merge/README.md) ran on Strix every half second, using only the history it had recorded itself.
+
+"Offline" here means that laptop's Syncthing instance was stopped. The laptops were not actually asleep or off the network. Real sleep and network loss are still untested.
+
+| Case | Result |
+| --- | --- |
+| Ten pairs of changes, with the Mac reconnecting first and then the XPS first: tags added on both sides; added on one side and removed on the other; tags plus body; title plus tags; the same change on both sides; tags written as `[a, b]`; two body edits; a status change plus a body edit; tags in an unsupported layout; delete versus edit | All clear cases merged in both orders. The two body edits, the status change plus body edit, and the unsupported layout were left for review, as intended. Delete versus edit depended on order (below). |
+| Misleading base: Strix recorded the Mac's change before the XPS's offline change arrived | Merged correctly. Tags added on each side were both kept. A new title from the Mac and a tag added on the XPS were both kept. |
+| Strix, the Mac and the XPS editing the same card at once | A tag added on each machine: all three merged. A different body on each machine: left for review, with both conflict copies kept. |
+| Strix's history deleted between edits | Left for review, as intended. Without history Strix cannot tell which title is new. Both versions were kept; nothing was lost. |
+| A device edits a card while Strix is merging it | Strix noticed the change, discarded its write, retried and merged correctly. |
+| Delay until a change appears elsewhere, with no forced rescan | 2.5–4.1 seconds |
+| Reconnect until all three machines hold identical files | 8–15 seconds |
+
+At the end, all three machines held byte-identical files. The checks above compared parsed fields and tag sets, separately from byte equality. Every merge first saved a backup of the original and the conflict copies on Strix: 75 backups in all. Each test machine deleted its folder and Syncthing afterwards and confirmed that nothing was left running.
+
+**Finding 1: delete versus edit depends on order.** The Mac deleted the card and the XPS edited it. With the Mac reconnecting first, the edited card survived, as in phase A. With the XPS reconnecting first, the card ended up deleted and the edit survived only as a conflict copy. Strix then left it for review as "original missing."
+
+Recommendation: keep that case in review, and don't restore the card automatically. The edit is safe as long as the conflict copy is kept and shown in review, where one choice brings the card back. Restoring automatically would undo deletes people meant. The result still depends on order: when the deleter reconnects first, Syncthing itself keeps the edited card, and Heddly can't see that a delete happened. Tell users that a delete is final only after every device has seen it.
+
+**Finding 2: names differing only in case break the Mac.** When two cards named `case.md` and `Case.md` existed, the Mac kept only one. Syncthing reported an error on the Mac and stopped syncing that file until one card was removed. Linux kept both. Heddly must refuse to create a card whose name differs from an existing one only in case, and must report any such pairs it finds.
+
+**Still untested:** real sleep and network loss, Windows, a Strix failover to another merging device, and large folders.
