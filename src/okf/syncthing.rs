@@ -161,18 +161,25 @@ impl Daemon {
             !tls && !address.starts_with("https://"),
             "Syncthing's GUI uses HTTPS, which Heddly does not read yet"
         );
-        if let Some(rest) = address.strip_prefix("unix") {
-            ensure!(
-                rest.starts_with("://"),
-                "Syncthing's GUI uses a Unix socket with HTTPS, which Heddly does not read yet"
-            );
+        ensure!(
+            !address.starts_with("unixs://"),
+            "Syncthing's GUI uses a Unix socket with HTTPS, which Heddly does not read yet"
+        );
+        // Syncthing writes a socket address as `unix:///path`, or as the bare
+        // absolute path (Syncthing 2.x).
+        let socket = address
+            .strip_prefix("unix://")
+            .or_else(|| address.starts_with('/').then_some(address));
+        if let Some(path) = socket {
             #[cfg(unix)]
             return Ok(Self {
-                endpoint: Endpoint::Unix(unix_socket(&rest[3..], home)?),
+                endpoint: Endpoint::Unix(unix_socket(path, home)?),
                 key,
             });
             #[cfg(not(unix))]
-            bail!("Syncthing's GUI listens on a Unix socket, which Heddly reads only on Unix");
+            bail!(
+                "Syncthing's GUI listens on a Unix socket ({path}), which Heddly reads only on Unix"
+            );
         }
         let address = address.trim_start_matches("http://");
         // A wildcard listen address is reached through loopback.
@@ -634,6 +641,14 @@ mod tests {
         let s = status(notes.path(), Some(home.path()));
         assert_eq!(s["provider"], "syncthing", "{s}");
         assert_eq!(s["devices"][0]["connected"], true);
+        // Syncthing 2.x writes the bare absolute path; the same guards apply.
+        std::fs::write(
+            home.path().join("config.xml"),
+            xml(&socket.to_string_lossy()),
+        )
+        .unwrap();
+        let s = status(notes.path(), Some(home.path()));
+        assert_eq!(s["provider"], "syncthing", "{s}");
         assert_eq!(s["devices"][0]["completion"], 100);
         assert!(
             !keys.lock().unwrap().is_empty() && keys.lock().unwrap().iter().all(|k| k == "secret")
@@ -654,6 +669,13 @@ mod tests {
         .unwrap();
         let s = status(notes.path(), Some(home.path()));
         assert_eq!(s["provider"], "unknown", "{s}");
+        assert!(s["reason"].as_str().unwrap().contains("outside"), "{s}");
+        std::fs::write(
+            home.path().join("config.xml"),
+            xml(&outside.to_string_lossy()),
+        )
+        .unwrap();
+        let s = status(notes.path(), Some(home.path()));
         assert!(s["reason"].as_str().unwrap().contains("outside"), "{s}");
         let link = home.path().join("link.sock");
         std::os::unix::fs::symlink(&outside, &link).unwrap();

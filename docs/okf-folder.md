@@ -60,7 +60,7 @@ All commands print JSON. Options that work with any command:
 - `--folder FOLDER` uses that folder this once, without changing the chosen one.
 - `--timeout SECONDS` (default 20) limits how long Heddly waits for the folder.
 - `--view PATH` keeps the index somewhere other than the cache folder.
-- `--syncthing-home DIR` points at a Syncthing configuration folder that isn't in the usual place. On Linux and macOS, if that Syncthing's web interface listens on a Unix socket (`unix:///path/gui.sock`), Heddly reads it only when the socket is inside `DIR`, given as an absolute path, is a real socket rather than a link, and belongs to the current user. The API key is sent only over that socket.
+- `--syncthing-home DIR` points at a Syncthing configuration folder that isn't in the usual place. On Linux and macOS, if that Syncthing's web interface listens on a Unix socket (`unix:///path/gui.sock`, or the bare absolute path that Syncthing 2.x writes), Heddly reads it only when the socket is inside `DIR`, given as an absolute path, is a real socket rather than a link, and belongs to the current user. The API key is sent only over that socket.
 
 What each command does:
 
