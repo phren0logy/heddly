@@ -55,11 +55,13 @@ Item {
     property var notesTags: []
     property string notesSummary: ""
     property string notesSource: ""
+    property string notesChoice: ""
     property string notesWatch: ""
     property string notesDelivery: ""
     property bool notesMoved: false
     property bool notesDirect: false
     readonly property string currentId: rows[choices.currentIndex]?.id || ""
+    readonly property string currentAction: rows[choices.currentIndex]?.action || ""
     readonly property var notesSuggestions: notesTags.filter(t => !notesPins.includes(t) &&
         (!input.text || t.toLowerCase().includes(input.text.toLowerCase()))).slice(0, 8)
     readonly property bool dirty: renaming || mode === "merge" || editing && (staged.length > 0 || input.text.length > 0 || JSON.stringify(tags) !== JSON.stringify(initial))
@@ -348,6 +350,8 @@ Item {
         offset = 0
         revision++
         queued = ""
+        // Typing a new note's title rebuilds the rows; remember note vs proposal.
+        notesChoice = mode === "notesNew" ? rows[choices.currentIndex]?.action || "" : ""
         rows = []
         suggestions = []
         counts = []
@@ -370,9 +374,14 @@ Item {
             rows = input.text.trim() ? [{action:"notesUse", detail:input.text.trim()}] : []
             choices.currentIndex = rows.length ? 0 : -1
         } else if (mode === "notesNew") {
-            rows = [{action:"notesSave", detail:notesPins.length ? strings.t("notesWithTags").arg(notesPins.join(", ")) : ""}]
-            if (notesSource) rows.push({action:"notesPropose", detail:strings.t("notesAbout").arg(notesSource)})
-            choices.currentIndex = 0
+            const notesAction = rows[choices.currentIndex]?.action || notesChoice
+            // Build the list before assigning it: an in-place push would not reach the view.
+            const next = [{action:"notesSave", detail:notesPins.length ? strings.t("notesWithTags").arg(notesPins.join(", ")) : ""}]
+            if (notesSource) next.push({action:"notesPropose", detail:strings.t("notesAbout").arg(notesSource)})
+            rows = next
+            // Typing rebuilds these rows; keep the chosen action highlighted.
+            const chosen = rows.findIndex(r => r.action === notesAction)
+            choices.currentIndex = Math.max(chosen, 0)
         }
         else if (inSettings) {
             settingsRows()
