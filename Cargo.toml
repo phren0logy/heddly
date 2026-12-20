@@ -28,8 +28,8 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
 yaml-rust2 = "0.13.2"
 # Shared OKF metadata and tag index, vendored unchanged from
-# portable-context-and-interchange/tools/okf-index 0.1.0 at c41078d
-# (sha256: Cargo.toml 83b81120…, LICENSE ee560011…, src/lib.rs 752fec37…).
+# portable-context-and-interchange/tools/okf-index 0.1.1 at 0e616e2
+# (sha256: Cargo.toml ea400770…, LICENSE ee560011…, src/lib.rs 426c3731…).
 okf-index = { path = "vendor/okf-index" }
 
 [target.'cfg(windows)'.dependencies]

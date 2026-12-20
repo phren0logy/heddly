@@ -1,6 +1,6 @@
 [package]
 name = "okf-index"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -9,4 +9,4 @@ publish = false
 caseless = "0.2"
 unicode-normalization = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-yaml_serde = "0.10.7"
+yaml-rust2 = {version = "0.13.2", default-features = false}
