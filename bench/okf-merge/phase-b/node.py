@@ -3,14 +3,16 @@ Downloads and verifies Syncthing 2.2.0 into a new temp directory, runs one dispo
 instance (loopback GUI, loopback-only listener set before first start, no discovery/relays/NAT/reporting) that dials
 only Strix, and follows commands from the Strix coordinator. Commands can only touch
 .md files inside its own disposable test folder. Always removes everything on exit."""
-import sys, os, json, time, shutil, signal, hashlib, platform, secrets, subprocess, tarfile, zipfile, tempfile, urllib.request
+import sys, os, json, time, shutil, signal, hashlib, platform, secrets, subprocess, tarfile, zipfile, tempfile, threading, urllib.request
 
 COORD, NAME = sys.argv[1].rstrip("/"), sys.argv[2]
 VERSION = "v2.2.0"
 DEADLINE = time.time() + 80 * 60
 WORK = tempfile.mkdtemp(prefix="heddly-phaseb-")
 HOME, FOLDER = os.path.join(WORK, "home"), os.path.join(WORK, "folder")
-OFFSET = {"mac": 0, "xps": 1}.get(NAME, 0)
+OFFSET = {"mac": 0, "xps": 1, "win": 2}.get(NAME, 0)
+WINDOWS = platform.system() == "Windows"
+held = []
 KEY, GUI = secrets.token_hex(16), f"127.0.0.1:{28601 + OFFSET}"
 proc = None
 
@@ -31,7 +33,8 @@ def api(method, path, body=None):
 
 def install():
     system = platform.system()
-    asset = {"Linux": f"syncthing-linux-amd64-{VERSION}.tar.gz", "Darwin": f"syncthing-macos-universal-{VERSION}.zip"}[system]
+    asset = {"Linux": f"syncthing-linux-amd64-{VERSION}.tar.gz", "Darwin": f"syncthing-macos-universal-{VERSION}.zip",
+             "Windows": f"syncthing-windows-amd64-{VERSION}.zip"}[system]
     base = f"https://github.com/syncthing/syncthing/releases/download/{VERSION}/"
     sums = get(base + "sha256sum.txt.asc").decode()
     want = next(l.split()[0] for l in sums.splitlines() if l.endswith(" " + asset))
@@ -41,7 +44,8 @@ def install():
     path = os.path.join(dl, asset); open(path, "wb").write(data)
     if asset.endswith(".zip"): zipfile.ZipFile(path).extractall(dl)
     else: tarfile.open(path).extractall(dl, filter="data")
-    binary = next(os.path.join(d, "syncthing") for d, _, f in os.walk(dl) if "syncthing" in f)
+    exe = "syncthing.exe" if WINDOWS else "syncthing"
+    binary = next(os.path.join(d, exe) for d, _, f in os.walk(dl) if exe in f)
     os.chmod(binary, 0o755)
     return binary, want
 
@@ -76,9 +80,14 @@ def start(binary):
 def stop():
     global proc
     if proc and proc.poll() is None:
-        proc.terminate()
-        try: proc.wait(15)
-        except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+        try: api("POST", "/rest/system/shutdown")
+        except Exception: pass
+        try: proc.wait(20)
+        except subprocess.TimeoutExpired:
+            if WINDOWS: subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            else: proc.terminate()
+            try: proc.wait(15)
+            except subprocess.TimeoutExpired: proc.kill(); proc.wait()
     proc = None
 
 def safe(rel):
@@ -93,12 +102,25 @@ def tree():
         dirs[:] = [x for x in dirs if not x.startswith(".")]
         for f in files:
             if f.startswith(".") or not f.endswith(".md"): continue
-            p = os.path.join(d, f); out[os.path.relpath(p, FOLDER)] = hashlib.sha256(open(p, "rb").read()).hexdigest()[:16]
+            p = os.path.join(d, f); out[os.path.relpath(p, FOLDER).replace(os.sep, "/")] = hashlib.sha256(open(p, "rb").read()).hexdigest()[:16]
     return out
 
 def cleanup():
-    stop(); shutil.rmtree(WORK, ignore_errors=True)
-    return not os.path.exists(WORK)
+    stop()
+    for f in held: f.close()
+    for _ in range(10):  # Windows may hold file handles briefly after Syncthing exits
+        shutil.rmtree(WORK, ignore_errors=True)
+        if not os.path.exists(WORK): return True
+        time.sleep(1)
+    return False
+
+def hold(path, seconds):
+    """Keep a file open, as an editor might, then close it."""
+    f = open(path, "rb"); held.append(f)
+    def release():
+        f.close()
+        if f in held: held.remove(f)
+    t = threading.Timer(seconds, release); t.daemon = True; t.start()
 
 def main():
     binary, digest = install()
@@ -139,6 +161,7 @@ def main():
             elif op == "read":
                 p = safe(args["path"]); result = open(p, newline="").read() if os.path.exists(p) else None
             elif op == "tree": result = tree()
+            elif op == "hold": hold(safe(args["path"]), min(float(args["seconds"]), 120)); result = "held"
             elif op == "status":
                 result = {"running": proc is not None and proc.poll() is None}
                 if result["running"]:
