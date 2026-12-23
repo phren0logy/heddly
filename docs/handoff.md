@@ -1,35 +1,49 @@
 # Handoff
 
-Two pieces of work are open: the move to Open Knowledge Format (OKF) files, and semantic suggestions on the Mac and Windows.
+Two pieces of work are open: the OKF notes folder with its conflict merging, and semantic suggestions on the Mac and Windows.
 
-## OKF direction: Phase B status
+## OKF notes folder and conflict merging
 
-Updated December 19, 2026. Heddly is moving to OKF cards (Markdown files with a YAML header), shared between devices by Syncthing, with Strix merging conflicting edits. See [the OKF direction](okf-direction.md) for the design.
+Updated December 22, 2026. Heddly is moving to Open Knowledge Format (OKF) notes: Markdown files with a YAML header, copied between devices by Syncthing. [The OKF direction](okf-direction.md) is the design. [The OKF notes folder](okf-folder.md) describes what is built.
 
-**Done.** Experiment 1, automatic conflict merging, passed both phases. [The results](okf-direction.md#experiment-1-results) are recorded in `21d8926`.
+**Built and on `main`.** The `okf-folder` pilot landed on December 20, ending at `2be03fb`.
 
-- Phase A ran on one host with the true common ancestor.
-- Phase B ran on real machines over Tailscale: Strix, the Mac and the XPS. All three ended with byte-identical files. Clear cases merged on their own. Unclear cases went to review with every version kept.
-- The scripts are in [bench/okf-merge](../bench/okf-merge/README.md). `phase-b/merge2.py` is a prototype of the merge rules, not production code.
-- All test machines were cleaned up afterwards.
+- `heddly okf` commands browse, search, review and add notes in a chosen folder.
+- The Linux, macOS and Windows pickers have a notes mode.
+- `heddly okf merge` combines Syncthing conflict copies, on one device chosen with `heddly okf merger on`. The code is in `src/okf/merge.rs`; the tests are in `tests/okf_merge.rs`.
+- Heddly reads the shared `okf-index` crate, vendored under `vendor/okf-index`.
 
-**Two findings to build in:**
+**Experiment 1, automatic conflict merging, passed.** [The results](okf-direction.md#experiment-1-results) cover three runs.
 
-1. **Delete versus edit depends on reconnect order.** If the deleting device reconnects first, Syncthing keeps the edited card without Heddly seeing the delete. If the editing device reconnects first, the card is deleted and the edit is left as a conflict copy. Decision: leave the second case in review as "original missing", with the copy recoverable in one step. Never restore a card automatically.
-2. **Names that differ only in case break the Mac.** `case.md` and `Case.md` can coexist on Linux, but the Mac keeps one and reports a sync error. Heddly must refuse to create such a name and must report any pairs it finds.
+- **Phase A:** one host, given the true common ancestor.
+- **Phase B:** Strix, the Mac and the XPS over Tailscale.
+- **Windows leg:** Strix, the Mac and Windows.
 
-**Not tested yet:** real sleep or network loss (Phase B simulated offline by stopping Syncthing), Windows, handing merging to another device when Strix is down, and large folders.
+In every run all machines ended with byte-identical files. Clear cases merged on their own; unclear cases went to review with every version kept. The prototype scripts are in [bench/okf-merge](../bench/okf-merge/README.md). They are reference material: the production merger is the Rust code above.
 
-**Who owns what next:**
+**What the tests found, and where the code stands:**
 
-- **Production merger:** assigned to the agent that maintains the `okf-folder` branch on the XPS, where the card pilot lives. That branch is local and not pushed yet. Do not start a second implementation here.
-- **Coordination:** the "Shared Tailscale sync library" thread coordinates Heddly and Dashtext. It is also running an independent synthetic acceptance suite against the merger.
-- **This repository:** keep [the OKF direction](okf-direction.md) and the roadmap in step with what the pilot ships.
+1. **Delete versus edit is unpredictable.** Depending on timing, the edited card either survives or is deleted with the edit kept as a conflict copy. Handled: the merger sends the second case to review as `original missing` and never restores a deleted note by itself.
+2. **Names that differ only in case break the Mac and Windows.** Handled: `review` lists `case_collisions`, the merger won't merge them, and `add` never creates such a name.
+3. **A file open on Windows can't be replaced.** Syncthing retries, so the update arrives about 45 seconds after the file is closed. Not yet documented in [the notes folder doc](okf-folder.md); add it to its Limits.
 
-**Open decisions for Andy:**
+**Gaps:**
 
-- Whether to push `okf-folder`, so it can be reconciled with `main` and the roadmap.
-- Experiments 2–5 in [the OKF direction](okf-direction.md#first-experiments) have not started: round trip, renaming a tag during an offline edit, a cold index on the Mac and Windows, and an email card.
+- **Two docs disagree.** [The OKF direction](okf-direction.md) says people edit tags in place and Strix merges. [The notes folder doc](okf-folder.md) says Heddly never edits existing notes, and lists changing tags as undecided. The [roadmap](roadmap.md) has two direction notes at the top. Reconcile all three around what shipped.
+- **Windows hasn't run the real code.** The notes mode in the Windows picker has only been compiled; run `integrations/windows/check.ps1` there. The macOS and Windows builds have not been tested with Syncthing.
+- **Not tested:** real sleep or network loss (the experiments stopped Syncthing instead), failover when the merging device is off (there is none: copies wait), and large folders.
+
+**Who owns what:**
+
+- **Merger and notes folder code:** the agent that maintains the notes folder pilot. Don't start a second implementation.
+- **Coordination with Dashtext, and independent acceptance tests:** the "Shared Tailscale sync library" thread.
+
+**Pilot Syncthing installs.** The earlier Syncthing pilots (`syncup-pilot` on Strix, `OKF-Pilot-Syncthing` on the Mac, and the XPS one) were stopped and their autostart turned off on December 21. Their files and pairing data were kept. beefmarchy was offline and still needs the same. Delete the kept data only once nothing still needs it.
+
+**Decisions for Andy:**
+
+- The three questions under "Not yet decided" in [the notes folder doc](okf-folder.md): changing tags on existing notes, links into the existing library, and handing notes to another person or agent.
+- When to run experiments 2–5 in [the OKF direction](okf-direction.md#first-experiments): round trip, renaming a tag during an offline edit, a cold index on the Mac and Windows, and an email card.
 
 **Rules for any further experiments:**
 
